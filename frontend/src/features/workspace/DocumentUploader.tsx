@@ -22,8 +22,12 @@ function validateUploadFile(file: File): string | null {
   }
   const lower = file.name.toLowerCase();
   const hasAllowedExt = ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+  const mime = file.type.split(';', 1)[0].trim().toLowerCase();
   const hasAllowedMime =
-    file.type === 'application/pdf' || file.type === 'text/plain' || file.type === '';
+    mime === '' ||
+    mime === 'application/octet-stream' ||
+    (lower.endsWith('.pdf') && (mime === 'application/pdf' || mime === 'application/x-pdf')) ||
+    (lower.endsWith('.txt') && mime === 'text/plain');
   if (!hasAllowedExt || !hasAllowedMime) {
     return 'Unsupported format. Only PDF (.pdf) and plain text (.txt) files are allowed.';
   }
@@ -34,6 +38,12 @@ export function DocumentUploader({ uploading, uploadProgress, onUpload }: Docume
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [uploadErrors, setUploadErrors] = useState<UploadFileFailure[]>([]);
+
+  const openFileDialog = () => {
+    if (!uploading) {
+      inputRef.current?.click();
+    }
+  };
 
   const processFiles = async (fileList: FileList | File[] | null | undefined) => {
     if (!fileList || fileList.length === 0 || uploading) return;
@@ -50,18 +60,23 @@ export function DocumentUploader({ uploading, uploadProgress, onUpload }: Docume
       }
     }
 
-    if (inputRef.current) {
-      inputRef.current.value = '';
-    }
-
     setUploadErrors(clientErrors);
     if (validFiles.length === 0) {
+      if (inputRef.current) {
+        inputRef.current.value = '';
+      }
       return;
     }
 
-    const serverErrors = await onUpload(validFiles);
-    if (serverErrors && serverErrors.length > 0) {
-      setUploadErrors([...clientErrors, ...serverErrors]);
+    try {
+      const serverErrors = await onUpload(validFiles);
+      if (serverErrors && serverErrors.length > 0) {
+        setUploadErrors([...clientErrors, ...serverErrors]);
+      }
+    } finally {
+      if (inputRef.current) {
+        inputRef.current.value = '';
+      }
     }
   };
 
@@ -90,9 +105,7 @@ export function DocumentUploader({ uploading, uploadProgress, onUpload }: Docume
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
-        onClick={() => {
-          if (!uploading) inputRef.current?.click();
-        }}
+        onClick={openFileDialog}
         role="button"
         tabIndex={0}
         aria-label="Upload scientific PDF or TXT documents"
@@ -100,7 +113,7 @@ export function DocumentUploader({ uploading, uploadProgress, onUpload }: Docume
         onKeyDown={(event) => {
           if (!uploading && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
-            inputRef.current?.click();
+            openFileDialog();
           }
         }}
       >
@@ -116,23 +129,24 @@ export function DocumentUploader({ uploading, uploadProgress, onUpload }: Docume
           loading={uploading}
           onClick={(event) => {
             event.stopPropagation();
-            inputRef.current?.click();
+            openFileDialog();
           }}
           id="choose-file-btn"
         >
           {uploading ? 'Uploading…' : 'Choose files'}
         </Button>
-        <input
-          ref={inputRef}
-          id="document-file-input"
-          type="file"
-          multiple
-          accept=".pdf,.txt,application/pdf,text/plain"
-          className="sr-only"
-          onChange={handleFileChange}
-          disabled={uploading}
-        />
       </div>
+
+      <input
+        ref={inputRef}
+        id="document-file-input"
+        type="file"
+        multiple
+        accept=".pdf,.txt,application/pdf,text/plain"
+        className="sr-only"
+        onChange={handleFileChange}
+        disabled={uploading}
+      />
 
       {uploading && uploadProgress ? (
         <div className="upload-progress-box" role="status" aria-live="polite" id="upload-progress">

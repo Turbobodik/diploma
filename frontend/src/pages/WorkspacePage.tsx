@@ -255,7 +255,7 @@ export default function WorkspacePage() {
 
   // Collapse document dropzone once analysis is ready so Evidence Map appears above the fold
   const uploaderExpanded =
-    uploaderOpenOverride ?? (stats.totalClaims === 0 || readyDocsCount === 0);
+    uploaderOpenOverride ?? (uploading || stats.totalClaims === 0 || readyDocsCount === 0);
 
   const handleExport = async (format: ExportFormat) => {
     if (!projectId) return;

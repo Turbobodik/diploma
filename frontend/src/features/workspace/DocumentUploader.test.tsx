@@ -68,4 +68,37 @@ describe('DocumentUploader', () => {
     expect(progress).toHaveTextContent(/Uploading 2 of 4: study_two\.pdf/i);
     expect(progress).toHaveTextContent('25%');
   });
+
+  it('triggers the hidden file input click once without bubbling back to the dropzone', () => {
+    const { container } = render(<DocumentUploader uploading={false} onUpload={vi.fn()} />);
+    const input = container.querySelector('#document-file-input') as HTMLInputElement;
+    const dropzone = screen.getByRole('button', {
+      name: /Upload scientific PDF or TXT documents/i,
+    });
+    const chooseBtn = screen.getByRole('button', { name: /Choose files/i });
+
+    expect(dropzone.contains(input)).toBe(false);
+
+    const clickSpy = vi.spyOn(input, 'click');
+    fireEvent.click(chooseBtn);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(dropzone);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    clickSpy.mockRestore();
+  });
+
+  it('accepts PDF/TXT files when browser reports octet-stream or x-pdf MIME types', () => {
+    const onUpload = vi.fn().mockResolvedValue([]);
+    const { container } = render(<DocumentUploader uploading={false} onUpload={onUpload} />);
+    const input = container.querySelector('#document-file-input') as HTMLInputElement;
+
+    const pdfAlt = new File(['%PDF-1.4'], 'paper_win.pdf', { type: 'application/x-pdf' });
+    const txtOctet = new File(['Some scientific text.'], 'paper_win.txt', {
+      type: 'application/octet-stream',
+    });
+
+    fireEvent.change(input, { target: { files: [pdfAlt, txtOctet] } });
+    expect(onUpload).toHaveBeenCalledWith([pdfAlt, txtOctet]);
+  });
 });

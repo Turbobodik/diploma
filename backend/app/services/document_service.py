@@ -32,9 +32,12 @@ from app.repositories.projects import ProjectRepository
 
 def _resolve_media_type(filename: str, media_type: str) -> str:
     """Resolve explicit MIME type or infer PDF/TXT when browser sends empty/octet-stream."""
-    if media_type in ALLOWED_MEDIA_EXTENSIONS:
-        return media_type
-    if media_type in ("", "application/octet-stream"):
+    normalized = (media_type or "").split(";", 1)[0].strip().lower()
+    if normalized in ALLOWED_MEDIA_EXTENSIONS:
+        return normalized
+    if normalized == "application/x-pdf":
+        return MediaType.PDF.value
+    if normalized in ("", "application/octet-stream"):
         lower = (filename or "").lower()
         if lower.endswith(".pdf"):
             return MediaType.PDF.value
