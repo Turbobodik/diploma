@@ -400,4 +400,57 @@ def test_guest_demo_login_creates_isolated_session_and_demo_project(api_client: 
     assert proj.json()["claim_count"] >= 4
 
 
+def test_batch_document_upload_partial_success_and_isolation(api_client: TestClient):
+    alice = _register(api_client, "batch-alice@ehu.lt", name="Alice")
+    bob = _register(api_client, "batch-bob@ehu.lt", name="Bob")
+    h_alice = {"Authorization": f"Bearer {alice['token']}"}
+    h_bob = {"Authorization": f"Bearer {bob['token']}"}
+
+    proj = api_client.post("/api/v1/projects", json={"name": "Batch Corpus"}, headers=h_alice)
+    assert proj.status_code == 201
+    pid = proj.json()["id"]
+
+    # Cross-user isolation -> 404
+    iso = api_client.post(
+        f"/api/v1/projects/{pid}/documents/batch",
+        files=[("files", ("a.txt", b"Valid scientific observation about retrieval.", "text/plain"))],
+        headers=h_bob,
+    )
+    assert iso.status_code == 404
+
+    paper_one = b"Study one demonstrates that dense embeddings improve retrieval recall on scientific papers."
+    paper_two = b"Study two reports conflicting evidence on small clinical cohorts with noisy scans."
+    batch_res = api_client.post(
+        f"/api/v1/projects/{pid}/documents/batch",
+        files=[
+            ("files", ("paper_one.txt", paper_one, "text/plain")),
+            # Also exercises octet-stream -> text/plain inference for .txt
+            ("files", ("paper_two.txt", paper_two, "application/octet-stream")),
+            ("files", ("paper_one_dup.txt", paper_one, "text/plain")),
+            ("files", ("figure.png", b"\x89PNG\r\n", "image/png")),
+            ("files", ("empty.txt", b"", "text/plain")),
+        ],
+        headers=h_alice,
+    )
+    assert batch_res.status_code == 200, batch_res.text
+    data = batch_res.json()
+    assert data["total"] == 5
+    assert data["succeeded_count"] == 2
+    assert data["failed_count"] == 3
+    assert [doc["original_name"] for doc in data["uploaded"]] == ["paper_one.txt", "paper_two.txt"]
+    assert all(doc["status"] == "ready" for doc in data["uploaded"])
+
+    failed_by_name = {item["filename"]: item["code"] for item in data["failed"]}
+    assert failed_by_name == {
+        "paper_one_dup.txt": "duplicate_file",
+        "figure.png": "bad_type",
+        "empty.txt": "bad_size",
+    }
+
+    listed = api_client.get(f"/api/v1/projects/{pid}/documents", headers=h_alice)
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 2
+
+
+
 

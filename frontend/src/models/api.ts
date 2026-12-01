@@ -102,6 +102,20 @@ export interface DocumentListResponse {
   offset: number;
 }
 
+export interface DocumentUploadError {
+  filename: string;
+  code: string;
+  message: string;
+}
+
+export interface DocumentBatchResponse {
+  uploaded: DocumentItem[];
+  failed: DocumentUploadError[];
+  total: number;
+  succeeded_count: number;
+  failed_count: number;
+}
+
 export interface JobItem {
   id: string;
   kind: JobKind;

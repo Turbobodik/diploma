@@ -6,7 +6,14 @@ from sqlalchemy.orm import Session
 from app.api.deps import enforce_rate_limit, get_current_user_id
 from app.core.constants import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from app.db import get_db
-from app.models.schemas import DeleteOut, DocumentContextOut, DocumentListOut, DocumentOut, ErrorOut
+from app.models.schemas import (
+    DeleteOut,
+    DocumentBatchOut,
+    DocumentContextOut,
+    DocumentListOut,
+    DocumentOut,
+    ErrorOut,
+)
 from app.services.document_service import DocumentService
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/documents", tags=["documents"])
@@ -105,4 +112,30 @@ async def upload_document(
         filename=file.filename or "upload",
         media_type=file.content_type or "",
         payload=payload,
+    )
+
+
+@router.post(
+    "/batch",
+    response_model=DocumentBatchOut,
+    status_code=200,
+    summary="Upload multiple scientific PDF or plain text files (<= 20 MB each) with per-file results",
+    responses={
+        401: {"model": ErrorOut, "description": "Unauthorized"},
+        404: {"model": ErrorOut, "description": "Project not found"},
+        422: {"model": ErrorOut, "description": "No files supplied in batch request"},
+        429: {"model": ErrorOut, "description": "Rate limit exceeded (60 req/min)"},
+    },
+)
+async def upload_documents_batch(
+    project_id: UUID,
+    files: list[UploadFile] = File(..., description="One or more PDF or TXT files (max 20 MB each)"),
+    user_id: str = Depends(enforce_rate_limit),
+    db: Session = Depends(get_db),
+) -> DocumentBatchOut:
+    items = [(f.filename or "upload", f.content_type or "", await f.read()) for f in files]
+    return DocumentService(db).upload_documents_batch(
+        user_id,
+        str(project_id),
+        files=items,
     )

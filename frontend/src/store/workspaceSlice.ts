@@ -50,6 +50,24 @@ function computeVerdictCounts(claims: ClaimItem[]): VerdictCounts {
   return { all: claims.length, contradiction, entailment, neutral };
 }
 
+export interface UploadBatchProgress {
+  total: number;
+  completed: number;
+  succeeded: number;
+  failed: number;
+  currentFileName: string | null;
+}
+
+export interface UploadFileFailure {
+  filename: string;
+  message: string;
+}
+
+export interface UploadDocumentsResult {
+  uploaded: DocumentItem[];
+  failed: UploadFileFailure[];
+}
+
 export interface WorkspaceState {
   projectId: string | null;
   projectName: string | null;
@@ -63,6 +81,7 @@ export interface WorkspaceState {
   filters: WorkspaceFilters;
   loading: boolean;
   uploading: boolean;
+  uploadProgress: UploadBatchProgress | null;
   deletingDocumentId: string | null;
   analyzing: boolean;
   overridingEvidenceId: string | null;
@@ -99,6 +118,7 @@ const initialState: WorkspaceState = {
   filters: initialFilters,
   loading: false,
   uploading: false,
+  uploadProgress: null,
   deletingDocumentId: null,
   analyzing: false,
   overridingEvidenceId: null,
@@ -205,6 +225,106 @@ export const uploadDocumentThunk = createAsyncThunk<
     );
     return rejectWithValue(normalized.message);
   }
+});
+
+export const uploadDocumentsThunk = createAsyncThunk<
+  UploadDocumentsResult,
+  { projectId: string; files: File[] }
+>('workspace/uploadDocuments', async ({ projectId, files }, { dispatch }) => {
+  const uploaded: DocumentItem[] = [];
+  const failed: UploadFileFailure[] = [];
+  let shouldRefreshDocs = false;
+
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    dispatch(
+      workspaceSlice.actions.setUploadProgress({
+        total: files.length,
+        completed: i,
+        succeeded: uploaded.length,
+        failed: failed.length,
+        currentFileName: file.name,
+      }),
+    );
+    try {
+      const doc = await workspaceService.uploadDocument(projectId, file);
+      uploaded.push(doc);
+      dispatch(workspaceSlice.actions.prependUploadedDocument(doc));
+    } catch (err) {
+      const normalized = normalizeAxiosError(err);
+      failed.push({ filename: file.name, message: normalized.message });
+      if (normalized.code === 'extract_failed') {
+        shouldRefreshDocs = true;
+      }
+    }
+    dispatch(
+      workspaceSlice.actions.setUploadProgress({
+        total: files.length,
+        completed: i + 1,
+        succeeded: uploaded.length,
+        failed: failed.length,
+        currentFileName: i + 1 < files.length ? files[i + 1].name : null,
+      }),
+    );
+  }
+
+  if (shouldRefreshDocs) {
+    try {
+      const docsRes = await workspaceService.listDocuments(projectId, 100, 0);
+      dispatch(workspaceSlice.actions.replaceDocuments(docsRes.documents));
+    } catch {
+      // Ignore non-critical list refresh errors after extraction failures
+    }
+  }
+
+  if (files.length === 1) {
+    if (uploaded.length === 1) {
+      dispatch(
+        pushToast({
+          variant: 'success',
+          title: 'Document uploaded',
+          description: `${uploaded[0].original_name} is ready for claim extraction.`,
+        }),
+      );
+    } else if (failed.length === 1) {
+      dispatch(
+        pushToast({
+          variant: 'error',
+          title: 'Upload failed',
+          description: failed[0].message,
+        }),
+      );
+    }
+  } else if (failed.length === 0 && uploaded.length > 0) {
+    dispatch(
+      pushToast({
+        variant: 'success',
+        title: `${uploaded.length} documents uploaded`,
+        description: `All ${uploaded.length} files are ready for claim extraction.`,
+      }),
+    );
+  } else if (uploaded.length > 0 && failed.length > 0) {
+    dispatch(
+      pushToast({
+        variant: 'warning',
+        title: `${uploaded.length} of ${files.length} documents uploaded`,
+        description: `${failed.length} failed: ${failed.map((f) => f.filename).join(', ')}`,
+      }),
+    );
+  } else if (failed.length > 0) {
+    dispatch(
+      pushToast({
+        variant: 'error',
+        title: `Upload failed (${failed.length} files)`,
+        description: failed
+          .slice(0, 2)
+          .map((f) => `${f.filename}: ${f.message}`)
+          .join(' · '),
+      }),
+    );
+  }
+
+  return { uploaded, failed };
 });
 
 export const deleteDocumentThunk = createAsyncThunk<
@@ -350,6 +470,17 @@ export const workspaceSlice = createSlice({
         state.filters.sortDirection = action.payload.direction ?? 'desc';
       }
     },
+    setUploadProgress(state, action: PayloadAction<UploadBatchProgress | null>) {
+      state.uploadProgress = action.payload;
+    },
+    prependUploadedDocument(state, action: PayloadAction<DocumentItem>) {
+      if (!state.documents.some((doc) => doc.id === action.payload.id)) {
+        state.documents.unshift(action.payload);
+      }
+    },
+    replaceDocuments(state, action: PayloadAction<DocumentItem[]>) {
+      state.documents = action.payload;
+    },
     resetWorkspace(state) {
       Object.assign(state, initialState);
     },
@@ -418,6 +549,17 @@ export const workspaceSlice = createSlice({
       })
       .addCase(uploadDocumentThunk.rejected, (state) => {
         state.uploading = false;
+      })
+      .addCase(uploadDocumentsThunk.pending, (state) => {
+        state.uploading = true;
+      })
+      .addCase(uploadDocumentsThunk.fulfilled, (state) => {
+        state.uploading = false;
+        state.uploadProgress = null;
+      })
+      .addCase(uploadDocumentsThunk.rejected, (state) => {
+        state.uploading = false;
+        state.uploadProgress = null;
       })
       .addCase(deleteDocumentThunk.pending, (state, action) => {
         state.deletingDocumentId = action.meta.arg.documentId;

@@ -9,6 +9,7 @@ from app.core.cache import project_cache
 from app.core.config import settings
 from app.core.constants import ALLOWED_MEDIA_EXTENSIONS, DocumentStatus, ErrorCode, JobKind, JobStatus, MediaType
 from app.core.exceptions import (
+    AppError,
     ConflictError,
     NotFoundError,
     PayloadTooLargeError,
@@ -17,9 +18,29 @@ from app.core.exceptions import (
 )
 from app.extraction import extract_document_text, page_number_at
 from app.models.orm import AnalysisJob, Document
-from app.models.schemas import DeleteOut, DocumentContextOut, DocumentListOut, DocumentOut
+from app.models.schemas import (
+    DeleteOut,
+    DocumentBatchOut,
+    DocumentContextOut,
+    DocumentListOut,
+    DocumentOut,
+    DocumentUploadErrorOut,
+)
 from app.repositories.documents import DocumentRepository
 from app.repositories.projects import ProjectRepository
+
+
+def _resolve_media_type(filename: str, media_type: str) -> str:
+    """Resolve explicit MIME type or infer PDF/TXT when browser sends empty/octet-stream."""
+    if media_type in ALLOWED_MEDIA_EXTENSIONS:
+        return media_type
+    if media_type in ("", "application/octet-stream"):
+        lower = (filename or "").lower()
+        if lower.endswith(".pdf"):
+            return MediaType.PDF.value
+        if lower.endswith(".txt"):
+            return MediaType.TEXT.value
+    raise UnsupportedMediaError()
 
 
 def _to_doc_out(doc: Document) -> DocumentOut:
@@ -109,8 +130,7 @@ class DocumentService:
         media_type: str,
         payload: bytes,
     ) -> DocumentOut:
-        if media_type not in ALLOWED_MEDIA_EXTENSIONS:
-            raise UnsupportedMediaError()
+        resolved_media_type = _resolve_media_type(filename, media_type)
         if not payload or len(payload) > settings.max_upload_bytes:
             raise PayloadTooLargeError()
         if self._projects.get_owned(project_id, user_id) is None:
@@ -121,7 +141,7 @@ class DocumentService:
             raise ConflictError(ErrorCode.DUPLICATE_FILE, "This file is already in the project")
 
         doc_id = str(uuid4())
-        object_key = f"{project_id}/{doc_id}{ALLOWED_MEDIA_EXTENSIONS[media_type]}"
+        object_key = f"{project_id}/{doc_id}{ALLOWED_MEDIA_EXTENSIONS[resolved_media_type]}"
         now = datetime.now(UTC)
 
         job = AnalysisJob(
@@ -138,7 +158,7 @@ class DocumentService:
             id=doc_id,
             project_id=project_id,
             original_name=Path(filename or "upload").name[:500],
-            media_type=media_type,
+            media_type=resolved_media_type,
             size_bytes=len(payload),
             sha256=digest,
             object_key=object_key,
@@ -151,7 +171,7 @@ class DocumentService:
         target.write_bytes(payload)
 
         try:
-            extracted = extract_document_text(target, media_type)
+            extracted = extract_document_text(target, resolved_media_type)
         except Exception as exc:
             msg = str(exc)[:500]
             doc.status = DocumentStatus.FAILED.value
@@ -184,6 +204,47 @@ class DocumentService:
         self._db.refresh(doc)
         project_cache.invalidate_prefix(f"project:{project_id}:")
         return _to_doc_out(doc)
+
+    def upload_documents_batch(
+        self,
+        user_id: str,
+        project_id: str,
+        *,
+        files: list[tuple[str, str, bytes]],
+    ) -> DocumentBatchOut:
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        if not files:
+            raise UnprocessableError(ErrorCode.VALIDATION_ERROR, "At least one file is required")
+
+        uploaded: list[DocumentOut] = []
+        failed: list[DocumentUploadErrorOut] = []
+        for filename, media_type, payload in files:
+            safe_name = Path(filename or "upload").name[:500]
+            try:
+                doc_out = self.upload_document(
+                    user_id,
+                    project_id,
+                    filename=filename,
+                    media_type=media_type,
+                    payload=payload,
+                )
+                uploaded.append(doc_out)
+            except AppError as exc:
+                failed.append(
+                    DocumentUploadErrorOut(
+                        filename=safe_name,
+                        code=exc.code.value,
+                        message=exc.message,
+                    )
+                )
+        return DocumentBatchOut(
+            uploaded=uploaded,
+            failed=failed,
+            total=len(files),
+            succeeded_count=len(uploaded),
+            failed_count=len(failed),
+        )
 
     def delete_document(self, user_id: str, project_id: str, document_id: str) -> DeleteOut:
         if self._projects.get_owned(project_id, user_id) is None:

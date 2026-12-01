@@ -62,7 +62,7 @@ import {
   setWorkspaceLabelFilter,
   setWorkspaceSearch,
   startAnalysisThunk,
-  uploadDocumentThunk,
+  uploadDocumentsThunk,
 } from '../store/workspaceSlice';
 
 const VERDICT_PILLS: Array<{
@@ -95,6 +95,7 @@ export default function WorkspacePage() {
     filters,
     loading,
     uploading,
+    uploadProgress,
     deletingDocumentId,
     analyzing,
     overridingEvidenceId,
@@ -579,11 +580,16 @@ export default function WorkspacePage() {
             {uploaderExpanded ? (
               <DocumentUploader
                 uploading={uploading}
-                onUpload={async (file) => {
-                  const res = await dispatch(uploadDocumentThunk({ projectId, file }));
-                  if (uploadDocumentThunk.fulfilled.match(res) && stats.totalClaims > 0) {
-                    setCorpusDirty(true);
+                uploadProgress={uploadProgress}
+                onUpload={async (files) => {
+                  const res = await dispatch(uploadDocumentsThunk({ projectId, files }));
+                  if (uploadDocumentsThunk.fulfilled.match(res)) {
+                    if (res.payload.uploaded.length > 0 && stats.totalClaims > 0) {
+                      setCorpusDirty(true);
+                    }
+                    return res.payload.failed;
                   }
+                  return undefined;
                 }}
               />
             ) : null}

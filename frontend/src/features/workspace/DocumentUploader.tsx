@@ -2,13 +2,15 @@ import { AlertCircle, FileUp } from 'lucide-react';
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 
 import { Button } from '../../components/common/Button';
+import type { UploadBatchProgress, UploadFileFailure } from '../../store/workspaceSlice';
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['.pdf', '.txt'];
 
 export interface DocumentUploaderProps {
   uploading: boolean;
-  onUpload: (file: File) => void | Promise<void>;
+  uploadProgress?: UploadBatchProgress | null;
+  onUpload: (files: File[]) => void | Promise<UploadFileFailure[] | void>;
 }
 
 function validateUploadFile(file: File): string | null {
@@ -28,59 +30,85 @@ function validateUploadFile(file: File): string | null {
   return null;
 }
 
-export function DocumentUploader({ uploading, onUpload }: DocumentUploaderProps) {
+export function DocumentUploader({ uploading, uploadProgress, onUpload }: DocumentUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [uploadErrors, setUploadErrors] = useState<UploadFileFailure[]>([]);
 
-  const processFile = async (file: File | undefined) => {
-    if (!file) return;
-    const error = validateUploadFile(file);
-    if (error) {
-      setValidationError(error);
-      return;
+  const processFiles = async (fileList: FileList | File[] | null | undefined) => {
+    if (!fileList || fileList.length === 0 || uploading) return;
+    const candidates = Array.from(fileList);
+    const validFiles: File[] = [];
+    const clientErrors: UploadFileFailure[] = [];
+
+    for (const file of candidates) {
+      const error = validateUploadFile(file);
+      if (error) {
+        clientErrors.push({ filename: file.name, message: error });
+      } else {
+        validFiles.push(file);
+      }
     }
-    setValidationError(null);
-    await onUpload(file);
+
     if (inputRef.current) {
       inputRef.current.value = '';
+    }
+
+    setUploadErrors(clientErrors);
+    if (validFiles.length === 0) {
+      return;
+    }
+
+    const serverErrors = await onUpload(validFiles);
+    if (serverErrors && serverErrors.length > 0) {
+      setUploadErrors([...clientErrors, ...serverErrors]);
     }
   };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    void processFile(event.target.files?.[0]);
+    void processFiles(event.target.files);
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
-    void processFile(event.dataTransfer.files?.[0]);
+    void processFiles(event.dataTransfer.files);
   };
+
+  const progressPct =
+    uploadProgress && uploadProgress.total > 0
+      ? Math.round((uploadProgress.completed / uploadProgress.total) * 100)
+      : 0;
 
   return (
     <div className="stack-sm">
       <div
-        className={`dropzone ${dragging ? 'is-dragging' : ''}`}
+        className={`dropzone ${dragging ? 'is-dragging' : ''} ${uploading ? 'is-uploading' : ''}`}
         onDragOver={(event) => {
           event.preventDefault();
-          setDragging(true);
+          if (!uploading) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => {
+          if (!uploading) inputRef.current?.click();
+        }}
         role="button"
         tabIndex={0}
-        aria-label="Upload scientific PDF or TXT document"
+        aria-label="Upload scientific PDF or TXT documents"
+        aria-disabled={uploading}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
+          if (!uploading && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
             inputRef.current?.click();
           }
         }}
       >
         <FileUp size={24} aria-hidden="true" />
-        <strong>Drop a scientific PDF or TXT paper here</strong>
-        <span className="text-muted">Max 20 MB · SHA-256 deduplicated per project</span>
+        <strong>Drop scientific PDF or TXT papers here</strong>
+        <span className="text-muted">
+          Single or multiple files · Max 20 MB each · SHA-256 deduplicated per project
+        </span>
         <Button
           type="button"
           variant="secondary"
@@ -92,12 +120,13 @@ export function DocumentUploader({ uploading, onUpload }: DocumentUploaderProps)
           }}
           id="choose-file-btn"
         >
-          Choose file
+          {uploading ? 'Uploading…' : 'Choose files'}
         </Button>
         <input
           ref={inputRef}
           id="document-file-input"
           type="file"
+          multiple
           accept=".pdf,.txt,application/pdf,text/plain"
           className="sr-only"
           onChange={handleFileChange}
@@ -105,10 +134,52 @@ export function DocumentUploader({ uploading, onUpload }: DocumentUploaderProps)
         />
       </div>
 
-      {validationError ? (
-        <div className="alert-banner error" role="alert">
+      {uploading && uploadProgress ? (
+        <div className="upload-progress-box" role="status" aria-live="polite" id="upload-progress">
+          <div className="upload-progress-header">
+            <span>
+              {uploadProgress.total > 1 ? (
+                <>
+                  Uploading{' '}
+                  <strong>
+                    {Math.min(uploadProgress.completed + 1, uploadProgress.total)} of{' '}
+                    {uploadProgress.total}
+                  </strong>
+                  {uploadProgress.currentFileName ? `: ${uploadProgress.currentFileName}` : ''}
+                </>
+              ) : (
+                <>
+                  Uploading <strong>{uploadProgress.currentFileName ?? 'document'}</strong>…
+                </>
+              )}
+            </span>
+            <span className="text-muted">{progressPct}%</span>
+          </div>
+          <div className="progress-track" aria-hidden="true">
+            <div className="progress-fill" style={{ width: `${Math.max(progressPct, 8)}%` }} />
+          </div>
+        </div>
+      ) : null}
+
+      {uploadErrors.length > 0 ? (
+        <div className="alert-banner error" role="alert" id="upload-validation-errors">
           <AlertCircle size={18} aria-hidden="true" />
-          <span>{validationError}</span>
+          {uploadErrors.length === 1 ? (
+            <span>
+              <strong>{uploadErrors[0].filename}:</strong> {uploadErrors[0].message}
+            </span>
+          ) : (
+            <div className="stack-xs">
+              <strong>{uploadErrors.length} files could not be uploaded:</strong>
+              <ul className="upload-error-list">
+                {uploadErrors.map((err, idx) => (
+                  <li key={`${err.filename}-${idx}`}>
+                    <strong>{err.filename}:</strong> {err.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       ) : null}
     </div>

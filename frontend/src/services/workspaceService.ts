@@ -2,6 +2,7 @@ import type {
   AnalyzeStartedResponse,
   ClaimsResponse,
   DeleteProjectResponse,
+  DocumentBatchResponse,
   DocumentContextResponse,
   DocumentItem,
   DocumentListResponse,
@@ -71,6 +72,18 @@ export const workspaceService = {
     formData.append('file', file);
     const { data } = await httpClient.post<DocumentItem>(
       `/api/v1/projects/${projectId}/documents`,
+      formData,
+    );
+    return data;
+  },
+
+  async uploadDocumentsBatch(projectId: string, files: File[]): Promise<DocumentBatchResponse> {
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('files', file);
+    }
+    const { data } = await httpClient.post<DocumentBatchResponse>(
+      `/api/v1/projects/${projectId}/documents/batch`,
       formData,
     );
     return data;

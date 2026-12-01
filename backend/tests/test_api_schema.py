@@ -13,6 +13,7 @@ def test_openapi_exposes_v1_endpoints():
     assert "/api/v1/projects/{project_id}" in paths
     assert "/api/v1/projects/demo" in paths
     assert "/api/v1/projects/{project_id}/documents" in paths
+    assert "/api/v1/projects/{project_id}/documents/batch" in paths
     assert "/api/v1/projects/{project_id}/documents/{document_id}" in paths
     assert "/api/v1/projects/{project_id}/documents/{document_id}/context" in paths
     assert "/api/v1/projects/{project_id}/analyze" in paths

@@ -92,6 +92,20 @@ class DocumentListOut(BaseModel):
     offset: int = Field(description="Pagination offset applied", examples=[0])
 
 
+class DocumentUploadErrorOut(BaseModel):
+    filename: str = Field(description="Original filename that failed validation or extraction", examples=["scan.pdf"])
+    code: str = Field(description="Machine-readable error code", examples=["duplicate_file"])
+    message: str = Field(description="Human-readable failure reason", examples=["This file is already in the project"])
+
+
+class DocumentBatchOut(BaseModel):
+    uploaded: list[DocumentOut] = Field(description="Documents uploaded and extracted successfully")
+    failed: list[DocumentUploadErrorOut] = Field(description="Files rejected or failed during text extraction")
+    total: int = Field(description="Total number of files submitted in the batch", examples=[3])
+    succeeded_count: int = Field(description="Number of files uploaded successfully", examples=[2])
+    failed_count: int = Field(description="Number of files that failed", examples=[1])
+
+
 class JobOut(BaseModel):
     id: str = Field(description="Analysis job UUID")
     kind: str = Field(description="Pipeline stage (extract_text|extract_claims|retrieve|nli)", examples=["nli"])

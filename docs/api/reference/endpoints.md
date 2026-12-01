@@ -214,6 +214,24 @@ curl -s -X POST "http://127.0.0.1:8000/api/v1/projects/$PROJECT_ID/documents" \
   -F "file=@paper.pdf;type=application/pdf"
 ```
 
+### `POST /api/v1/projects/{project_id}/documents/batch`
+
+- Auth: `HTTPBearer`, rate limited (`60 req/min`)
+- Body: `multipart/form-data` with repeated field `files` (`application/pdf` or `text/plain`, `1..20971520` bytes each)
+- Status codes:
+  - `200`: `DocumentBatchOut` (`uploaded`, `failed`, `total`, `succeeded_count`, `failed_count` — supports partial success per file)
+  - `401`: unauthorized
+  - `404`: project not found
+  - `422`: no files supplied
+  - `429`: `rate_limited`
+
+```bash
+curl -s -X POST "http://127.0.0.1:8000/api/v1/projects/$PROJECT_ID/documents/batch" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "files=@paper_a.pdf;type=application/pdf" \
+  -F "files=@paper_b.pdf;type=application/pdf"
+```
+
 ## 5. Analysis (`/api/v1/projects/{project_id}`)
 
 ### `POST /api/v1/projects/{project_id}/analyze`
