@@ -263,37 +263,37 @@ gcloud run deploy "${WEB_SERVICE}" \
   --ingress="all" \
   --allow-unauthenticated
 
-WEB_URL="$(gcloud run services describe "${WEB_SERVICE}" \
+WEB_URL_LEGACY="$(gcloud run services describe "${WEB_SERVICE}" \
   --region="${REGION}" \
   --project="${PROJECT_ID}" \
   --format='value(status.url)')"
+WEB_URL_REGIONAL="https://${WEB_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
+API_URL_REGIONAL="https://${API_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
+CORS_ORIGINS_VALUE="${WEB_URL_REGIONAL},${WEB_URL_LEGACY}"
 
-if [[ "${INITIAL_CORS}" != "${WEB_URL}" ]]; then
-  echo "==> Step 8/8: Tightening API CORS_ORIGINS to '${WEB_URL}'"
-  gcloud run services update "${API_SERVICE}" \
-    --project="${PROJECT_ID}" \
-    --region="${REGION}" \
-    --update-env-vars="^@^CORS_ORIGINS=${WEB_URL}" >/dev/null
-else
-  echo "==> Step 8/8: API CORS_ORIGINS already matches '${WEB_URL}'"
-fi
+echo "==> Step 8/8: Tightening API CORS_ORIGINS to Cloud Run web origins"
+gcloud run services update "${API_SERVICE}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --update-env-vars="^@^CORS_ORIGINS=${CORS_ORIGINS_VALUE}" >/dev/null
 
 echo ""
 echo "==> Running live health checks"
-curl -fsS "${API_URL}/health"
+curl -fsS "${API_URL_REGIONAL}/health"
 echo ""
-curl -fsS "${WEB_URL}/healthz"
+WEB_HTTP_CODE="$(curl -fsS -o /dev/null -w '%{http_code}' "${WEB_URL_REGIONAL}/")"
+echo "Frontend HTTP ${WEB_HTTP_CODE} (${WEB_URL_REGIONAL}/)"
 
 cat <<EOF
 
 ====================================================================
 FactMap Scholar is LIVE on Google Cloud Platform!
-  Web app (Frontend):  ${WEB_URL}
-  API (Backend):       ${API_URL}
-  Swagger UI:          ${API_URL}/docs
-  ReDoc:               ${API_URL}/redoc
-  Health check:        ${API_URL}/health
-  Prometheus metrics:  ${API_URL}/metrics
+  Web app (Frontend):  ${WEB_URL_REGIONAL}
+  API (Backend):       ${API_URL_REGIONAL}
+  Swagger UI:          ${API_URL_REGIONAL}/docs
+  ReDoc:               ${API_URL_REGIONAL}/redoc
+  Health check:        ${API_URL_REGIONAL}/health
+  Prometheus metrics:  ${API_URL_REGIONAL}/metrics
   Cloud SQL instance:  ${SQL_CONN_NAME} (private Unix socket only)
   ML mode:             ${ML_MODE}
 ====================================================================
