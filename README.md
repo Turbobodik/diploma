@@ -53,6 +53,13 @@ Hosted on Render free tier, so the first request after inactivity may take 30-50
 - Tests and quality checks: `pytest --cov=app --cov-fail-under=80` (17 passed, 88.2% coverage), `ruff check`, `pip-audit`
 - Deployment and CI: [docker-compose.yml](docker-compose.yml), [backend/Dockerfile](backend/Dockerfile), [frontend/Dockerfile](frontend/Dockerfile), [render.yaml](render.yaml), [.github/workflows/ci.yml](.github/workflows/ci.yml)
 
+### Cloud
+
+- Full Cloud expertise package (requirements mapping table, GCP architecture diagram, resource list, step-by-step deployment, Secret Manager & IAM, network/firewall rules, cost & teardown plan): [docs/cloud/README.md](docs/cloud/README.md)
+- GCP automation (Cloud Run + Cloud SQL PostgreSQL 16 + Secret Manager + Artifact Registry + Cloud Build): [infra/gcp/deploy.sh](infra/gcp/deploy.sh), [infra/gcp/teardown.sh](infra/gcp/teardown.sh), [infra/gcp/cloudbuild.backend.yaml](infra/gcp/cloudbuild.backend.yaml), [infra/gcp/cloudbuild.frontend.yaml](infra/gcp/cloudbuild.frontend.yaml), [infra/gcp/artifact-cleanup-policy.json](infra/gcp/artifact-cleanup-policy.json)
+- Cloud Run container configs: [backend/Dockerfile](backend/Dockerfile) (optional preloaded multilingual Transformer weights), [frontend/Dockerfile](frontend/Dockerfile), [frontend/nginx.cloudrun.conf](frontend/nginx.cloudrun.conf)
+- Automated CI/CD: [.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/deploy-gcp.yml](.github/workflows/deploy-gcp.yml)
+
 ## Running the project
 
 ### Docker Compose (full stack)
@@ -124,11 +131,13 @@ diploma/
 │   ├── frontend/              # FE architecture, user flows, stack rationale
 │   ├── adaptive-ui/           # Adaptive UI PDF specification and notes
 │   ├── api/                   # OpenAPI 3.1 spec, ReDoc HTML, guides, Postman, cURL
+│   ├── cloud/                 # GCP Cloud expertise documentation and teardown guide
 │   └── ml/                    # SciFact retrieval/NLI and claim-span benchmarks
+├── infra/gcp/                 # GCP Cloud Build, Artifact Registry policy, deploy/teardown scripts
 ├── expertise-database/        # Stage 2 Database review package
 ├── docker-compose.yml         # Full-stack local container setup
-├── render.yaml                # Render deployment blueprint
-└── .github/workflows/ci.yml   # GitHub Actions CI checks
+├── render.yaml                # Alternative Render deployment blueprint
+└── .github/workflows/         # GitHub Actions CI checks and GCP Cloud Run CD
 ```
 
 ## Secrets

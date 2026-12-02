@@ -1,0 +1,26 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "--build-arg"
+      - "INSTALL_ML=${_INSTALL_ML}"
+      - "--build-arg"
+      - "PRELOAD_ML_MODELS=${_PRELOAD_ML_MODELS}"
+      - "--build-arg"
+      - "EMBEDDING_MODEL=${_EMBEDDING_MODEL}"
+      - "--build-arg"
+      - "NLI_MODEL=${_NLI_MODEL}"
+      - "-t"
+      - "${_IMAGE}"
+      - "."
+
+images:
+  - "${_IMAGE}"
+
+timeout: "1800s"
+
+substitutions:
+  _INSTALL_ML: "true"
+  _PRELOAD_ML_MODELS: "true"
+  _EMBEDDING_MODEL: "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+  _NLI_MODEL: "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"
