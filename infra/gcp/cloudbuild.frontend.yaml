@@ -1,0 +1,23 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "--build-arg"
+      - "VITE_API_BASE_URL=${_VITE_API_BASE_URL}"
+      - "--build-arg"
+      - "NGINX_CONF=${_NGINX_CONF}"
+      - "-t"
+      - "${_IMAGE}"
+      - "."
+
+images:
+  - "${_IMAGE}"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: "900s"
+
+substitutions:
+  _NGINX_CONF: "nginx.cloudrun.conf"
+  _VITE_API_BASE_URL: ""

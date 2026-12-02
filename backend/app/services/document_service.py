@@ -7,19 +7,43 @@ from sqlalchemy.orm import Session
 
 from app.core.cache import project_cache
 from app.core.config import settings
-from app.core.constants import ALLOWED_MEDIA_EXTENSIONS, DocumentStatus, ErrorCode, JobKind, JobStatus
+from app.core.constants import ALLOWED_MEDIA_EXTENSIONS, DocumentStatus, ErrorCode, JobKind, JobStatus, MediaType
 from app.core.exceptions import (
+    AppError,
     ConflictError,
     NotFoundError,
     PayloadTooLargeError,
     UnprocessableError,
     UnsupportedMediaError,
 )
-from app.extraction import extract_document_text
+from app.extraction import extract_document_text, page_number_at
 from app.models.orm import AnalysisJob, Document
-from app.models.schemas import DocumentListOut, DocumentOut
+from app.models.schemas import (
+    DeleteOut,
+    DocumentBatchOut,
+    DocumentContextOut,
+    DocumentListOut,
+    DocumentOut,
+    DocumentUploadErrorOut,
+)
 from app.repositories.documents import DocumentRepository
 from app.repositories.projects import ProjectRepository
+
+
+def _resolve_media_type(filename: str, media_type: str) -> str:
+    """Resolve explicit MIME type or infer PDF/TXT when browser sends empty/octet-stream."""
+    normalized = (media_type or "").split(";", 1)[0].strip().lower()
+    if normalized in ALLOWED_MEDIA_EXTENSIONS:
+        return normalized
+    if normalized == "application/x-pdf":
+        return MediaType.PDF.value
+    if normalized in ("", "application/octet-stream"):
+        lower = (filename or "").lower()
+        if lower.endswith(".pdf"):
+            return MediaType.PDF.value
+        if lower.endswith(".txt"):
+            return MediaType.TEXT.value
+    raise UnsupportedMediaError()
 
 
 def _to_doc_out(doc: Document) -> DocumentOut:
@@ -47,6 +71,59 @@ class DocumentService:
         docs, total = self._docs.list_by_project(project_id, limit=limit, offset=offset)
         return DocumentListOut(documents=[_to_doc_out(d) for d in docs], total=total, limit=limit, offset=offset)
 
+    def get_document_context(
+        self,
+        user_id: str,
+        project_id: str,
+        document_id: str,
+        *,
+        char_start: int,
+        char_end: int,
+        window: int = 900,
+    ) -> DocumentContextOut:
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        doc = self._docs.get_in_project(project_id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found")
+
+        text = doc.extracted_text or ""
+        total = len(text)
+        safe_start = max(0, min(char_start, total))
+        safe_end = max(safe_start, min(char_end, total))
+
+        win_start = max(0, safe_start - window)
+        win_end = min(total, safe_end + window)
+
+        # Snap outward/inward to whitespace boundaries so words aren't sliced mid-token.
+        if win_start > 0:
+            ws = text.rfind(" ", max(0, win_start - 40), win_start + 1)
+            nl = text.rfind("\n", max(0, win_start - 40), win_start + 1)
+            snap = max(ws, nl)
+            if snap != -1 and snap < safe_start:
+                win_start = snap + 1
+        if win_end < total:
+            ws = text.find(" ", win_end, min(total, win_end + 40))
+            nl = text.find("\n", win_end, min(total, win_end + 40))
+            candidates = [pos for pos in (ws, nl) if pos != -1]
+            if candidates:
+                win_end = min(candidates)
+
+        is_pdf = doc.media_type == MediaType.PDF.value
+        return DocumentContextOut(
+            document_id=doc.id,
+            document_name=doc.original_name,
+            page_no=page_number_at(text, safe_start, is_pdf=is_pdf) if total > 0 else None,
+            total_chars=total,
+            window_start=win_start,
+            window_end=win_end,
+            highlight_start=safe_start - win_start,
+            highlight_end=safe_end - win_start,
+            excerpt=text[win_start:win_end],
+            has_before=win_start > 0,
+            has_after=win_end < total,
+        )
+
     def upload_document(
         self,
         user_id: str,
@@ -56,8 +133,7 @@ class DocumentService:
         media_type: str,
         payload: bytes,
     ) -> DocumentOut:
-        if media_type not in ALLOWED_MEDIA_EXTENSIONS:
-            raise UnsupportedMediaError()
+        resolved_media_type = _resolve_media_type(filename, media_type)
         if not payload or len(payload) > settings.max_upload_bytes:
             raise PayloadTooLargeError()
         if self._projects.get_owned(project_id, user_id) is None:
@@ -68,7 +144,7 @@ class DocumentService:
             raise ConflictError(ErrorCode.DUPLICATE_FILE, "This file is already in the project")
 
         doc_id = str(uuid4())
-        object_key = f"{project_id}/{doc_id}{ALLOWED_MEDIA_EXTENSIONS[media_type]}"
+        object_key = f"{project_id}/{doc_id}{ALLOWED_MEDIA_EXTENSIONS[resolved_media_type]}"
         now = datetime.now(UTC)
 
         job = AnalysisJob(
@@ -85,7 +161,7 @@ class DocumentService:
             id=doc_id,
             project_id=project_id,
             original_name=Path(filename or "upload").name[:500],
-            media_type=media_type,
+            media_type=resolved_media_type,
             size_bytes=len(payload),
             sha256=digest,
             object_key=object_key,
@@ -98,7 +174,7 @@ class DocumentService:
         target.write_bytes(payload)
 
         try:
-            extracted = extract_document_text(target, media_type)
+            extracted = extract_document_text(target, resolved_media_type)
         except Exception as exc:
             msg = str(exc)[:500]
             doc.status = DocumentStatus.FAILED.value
@@ -131,3 +207,58 @@ class DocumentService:
         self._db.refresh(doc)
         project_cache.invalidate_prefix(f"project:{project_id}:")
         return _to_doc_out(doc)
+
+    def upload_documents_batch(
+        self,
+        user_id: str,
+        project_id: str,
+        *,
+        files: list[tuple[str, str, bytes]],
+    ) -> DocumentBatchOut:
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        if not files:
+            raise UnprocessableError(ErrorCode.VALIDATION_ERROR, "At least one file is required")
+
+        uploaded: list[DocumentOut] = []
+        failed: list[DocumentUploadErrorOut] = []
+        for filename, media_type, payload in files:
+            safe_name = Path(filename or "upload").name[:500]
+            try:
+                doc_out = self.upload_document(
+                    user_id,
+                    project_id,
+                    filename=filename,
+                    media_type=media_type,
+                    payload=payload,
+                )
+                uploaded.append(doc_out)
+            except AppError as exc:
+                failed.append(
+                    DocumentUploadErrorOut(
+                        filename=safe_name,
+                        code=exc.code.value,
+                        message=exc.message,
+                    )
+                )
+        return DocumentBatchOut(
+            uploaded=uploaded,
+            failed=failed,
+            total=len(files),
+            succeeded_count=len(uploaded),
+            failed_count=len(failed),
+        )
+
+    def delete_document(self, user_id: str, project_id: str, document_id: str) -> DeleteOut:
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        doc = self._docs.get_in_project(project_id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found")
+        object_key = doc.object_key
+        self._docs.delete(doc)
+        project_cache.invalidate_prefix(f"project:{project_id}:")
+        stored_file = settings.storage_dir / object_key
+        if stored_file.exists():
+            stored_file.unlink(missing_ok=True)
+        return DeleteOut(deleted=document_id)

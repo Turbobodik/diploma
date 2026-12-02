@@ -20,6 +20,9 @@ def build_engine(database_url: str | None = None) -> Engine:
         kwargs["connect_args"] = {"check_same_thread": False}
         if ":memory:" in url:
             kwargs["poolclass"] = StaticPool
+    else:
+        kwargs["pool_pre_ping"] = True
+        kwargs["pool_recycle"] = 1800
     engine = create_engine(url, **kwargs)
 
     if url.startswith("sqlite"):
@@ -53,7 +56,7 @@ def init_db_if_sqlite(target_engine: Engine | None = None) -> None:
         ddl_path = Path(__file__).resolve().parents[1] / "ddl" / "001_init.sql"
         if ddl_path.exists():
             raw_sql = ddl_path.read_text(encoding="utf-8")
-            with eng.begin() as conn:
+            with eng.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
                 conn.exec_driver_sql(raw_sql)
 
 

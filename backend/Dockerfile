@@ -1,6 +1,9 @@
 FROM python:3.12-slim
 
 ARG INSTALL_ML=false
+ARG PRELOAD_ML_MODELS=false
+ARG EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+ARG NLI_MODEL=MoritzLaurer/mDeBERTa-v3-base-mnli-xnli
 
 WORKDIR /app
 
@@ -15,6 +18,11 @@ RUN if [ "$INSTALL_ML" = "true" ]; then \
       pip install --no-cache-dir -r requirements.txt; \
     else \
       pip install --no-cache-dir -r requirements-ci.txt; \
+    fi
+
+RUN if [ "$INSTALL_ML" = "true" ] && [ "$PRELOAD_ML_MODELS" = "true" ]; then \
+      mkdir -p /app/.cache/huggingface && \
+      python -c "from sentence_transformers import SentenceTransformer; from transformers import AutoTokenizer, AutoModelForSequenceClassification; SentenceTransformer('${EMBEDDING_MODEL}'); AutoTokenizer.from_pretrained('${NLI_MODEL}'); AutoModelForSequenceClassification.from_pretrained('${NLI_MODEL}')"; \
     fi
 
 COPY ddl ./ddl
