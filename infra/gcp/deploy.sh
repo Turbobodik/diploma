@@ -118,6 +118,22 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --role="roles/secretmanager.secretAccessor" \
   --condition=None >/dev/null
 
+# New GCP projects no longer grant roles/editor to the default Compute SA used by Cloud Build.
+PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
+CB_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+for cb_role in \
+  roles/cloudbuild.builds.builder \
+  roles/storage.objectViewer \
+  roles/artifactregistry.writer \
+  roles/logging.logWriter; do
+  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    --member="serviceAccount:${CB_SA}" \
+    --role="${cb_role}" \
+    --condition=None >/dev/null
+done
+echo "    Cloud Build SA roles configured (${CB_SA}); waiting 15s for IAM propagation..."
+sleep 15
+
 echo "==> Step 4/8: Provisioning secrets in Google Cloud Secret Manager (idempotent, 2 active versions)"
 if ! gcloud secrets describe factmap-jwt-secret --project="${PROJECT_ID}" >/dev/null 2>&1; then
   gcloud secrets create factmap-jwt-secret \
