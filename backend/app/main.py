@@ -1,4 +1,6 @@
 import logging
+import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -13,6 +15,7 @@ from app.core.exceptions import build_error_response, register_exception_handler
 from app.core.logging import configure_logging, request_id_ctx
 from app.core.metrics import HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL
 from app.db import init_db_if_sqlite
+from app.ml.pipeline import get_ml_components
 
 configure_logging(config_mod.settings.log_level)
 logger = logging.getLogger("factmap.http")
@@ -27,9 +30,26 @@ OPENAPI_TAGS = [
 ]
 
 
+def _prewarm_ml_in_background() -> None:
+    active = config_mod.settings
+    if active.ml_backend != "transformers":
+        return
+    if os.environ.get("ML_PREWARM", "true").strip().lower() in ("0", "false", "no"):
+        return
+
+    def _runner() -> None:
+        try:
+            get_ml_components(active)
+        except Exception as exc:  # pragma: no cover - defensive background warmup
+            logger.warning("ml_prewarm_failed: %s", exc)
+
+    threading.Thread(target=_runner, name="factmap-ml-prewarm", daemon=True).start()
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     init_db_if_sqlite()
+    _prewarm_ml_in_background()
     yield
 
 
