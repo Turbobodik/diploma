@@ -1,8 +1,24 @@
-import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
+import axios, {
+  AxiosError,
+  type AxiosInstance,
+  type AxiosRequestConfig,
+  type InternalAxiosRequestConfig,
+} from 'axios';
 
 import type { ApiErrorPayload, NormalizedApiError } from '../models/api';
 import { logger } from './logger';
 import { tokenStorage } from './tokenStorage';
+
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    /** Suppress the global error banner and toast for non-critical background checks. */
+    silent?: boolean;
+    /** Override automatic retry count for transient network / 502-504 errors on GET requests. */
+    maxRetries?: number;
+    /** Internal retry counter tracked by the response interceptor. */
+    _retryCount?: number;
+  }
+}
 
 export class ApiClientError extends Error implements NormalizedApiError {
   readonly status: number;
@@ -20,16 +36,20 @@ export class ApiClientError extends Error implements NormalizedApiError {
 
 type UnauthorizedHandler = () => void;
 type GlobalErrorHandler = (error: NormalizedApiError) => void;
+type RequestSuccessHandler = (url: string) => void;
 
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let globalErrorHandler: GlobalErrorHandler | null = null;
+let requestSuccessHandler: RequestSuccessHandler | null = null;
 
 export function registerHttpHandlers(handlers: {
   onUnauthorized?: UnauthorizedHandler;
   onGlobalError?: GlobalErrorHandler;
+  onRequestSuccess?: RequestSuccessHandler;
 }): void {
   unauthorizedHandler = handlers.onUnauthorized ?? null;
   globalErrorHandler = handlers.onGlobalError ?? null;
+  requestSuccessHandler = handlers.onRequestSuccess ?? null;
 }
 
 const DEFAULT_STATUS_MESSAGES: Record<number, { code: string; message: string }> = {
@@ -54,7 +74,12 @@ const DEFAULT_STATUS_MESSAGES: Record<number, { code: string; message: string }>
   500: { code: 'internal_error', message: 'A server error occurred. Please retry in a moment.' },
   502: { code: 'bad_gateway', message: 'The API server is temporarily unavailable.' },
   503: { code: 'service_unavailable', message: 'The service is temporarily unavailable.' },
+  504: { code: 'gateway_timeout', message: 'The API server timed out. Please retry in a moment.' },
 };
+
+const TRANSIENT_RETRY_STATUSES = new Set([502, 503, 504]);
+const DEFAULT_GET_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 
 function isApiErrorPayload(value: unknown): value is ApiErrorPayload {
   if (typeof value !== 'object' || value === null) {
@@ -62,6 +87,44 @@ function isApiErrorPayload(value: unknown): value is ApiErrorPayload {
   }
   const candidate = value as Record<string, unknown>;
   return typeof candidate.message === 'string' && typeof candidate.code === 'string';
+}
+
+function isTimeoutError(axiosErr: AxiosError<unknown>): boolean {
+  return (
+    axiosErr.code === 'ECONNABORTED' ||
+    axiosErr.code === 'ETIMEDOUT' ||
+    /timeout/i.test(axiosErr.message)
+  );
+}
+
+function shouldRetryRequest(axiosErr: AxiosError<unknown>, defaultMaxRetries: number): boolean {
+  const config = axiosErr.config as AxiosRequestConfig | undefined;
+  if (!config) {
+    return false;
+  }
+  if (axiosErr.code === 'ERR_CANCELED') {
+    return false;
+  }
+  const method = (config.method ?? 'get').toLowerCase();
+  if (method !== 'get' && method !== 'head') {
+    return false;
+  }
+  const maxRetries = config.maxRetries ?? defaultMaxRetries;
+  const attempt = config._retryCount ?? 0;
+  if (attempt >= maxRetries) {
+    return false;
+  }
+  const status = axiosErr.response?.status;
+  return status === undefined || TRANSIENT_RETRY_STATUSES.has(status);
+}
+
+function waitMs(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 export function normalizeAxiosError(error: unknown): NormalizedApiError {
@@ -83,6 +146,14 @@ export function normalizeAxiosError(error: unknown): NormalizedApiError {
         : undefined;
 
     if (!axiosErr.response) {
+      if (isTimeoutError(axiosErr)) {
+        return {
+          status: 0,
+          code: 'timeout_error',
+          message:
+            'The request timed out while waiting for the FactMap API server (it may be waking up or running ML inference). Please try again.',
+        };
+      }
       return {
         status: 0,
         code: 'network_error',
@@ -126,11 +197,20 @@ function generateRequestId(): string {
   return `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
-export function createHttpClient(baseURL?: string): AxiosInstance {
+export interface HttpClientOptions {
+  timeoutMs?: number;
+  maxGetRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+export function createHttpClient(baseURL?: string, options: HttpClientOptions = {}): AxiosInstance {
   const resolvedBaseUrl = baseURL ?? import.meta.env.VITE_API_BASE_URL ?? '';
+  const maxGetRetries = options.maxGetRetries ?? DEFAULT_GET_RETRIES;
+  const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+
   const instance = axios.create({
     baseURL: resolvedBaseUrl,
-    timeout: 30_000,
+    timeout: options.timeoutMs ?? 60_000,
     headers: {
       Accept: 'application/json',
     },
@@ -148,10 +228,29 @@ export function createHttpClient(baseURL?: string): AxiosInstance {
   });
 
   instance.interceptors.response.use(
-    (response) => response,
-    (error: unknown) => {
+    (response) => {
+      requestSuccessHandler?.(response.config.url ?? '');
+      return response;
+    },
+    async (error: unknown) => {
+      if (axios.isAxiosError(error) && shouldRetryRequest(error, maxGetRetries)) {
+        const retryConfig = error.config as InternalAxiosRequestConfig;
+        const nextAttempt = (retryConfig._retryCount ?? 0) + 1;
+        retryConfig._retryCount = nextAttempt;
+        const delayMs = retryBaseDelayMs * Math.pow(2, nextAttempt - 1);
+        logger.warn('Retrying transient API request', {
+          url: retryConfig.url ?? '',
+          attempt: nextAttempt,
+          delayMs,
+        });
+        await waitMs(delayMs);
+        return instance.request(retryConfig);
+      }
+
       const normalized = normalizeAxiosError(error);
-      const reqUrl = axios.isAxiosError(error) ? (error.config?.url ?? '') : '';
+      const reqConfig = axios.isAxiosError(error) ? error.config : undefined;
+      const reqUrl = reqConfig?.url ?? '';
+      const isSilent = Boolean(reqConfig?.silent);
 
       logger.error('API request failed', {
         url: reqUrl,
@@ -167,10 +266,11 @@ export function createHttpClient(baseURL?: string): AxiosInstance {
       }
 
       if (
-        normalized.status === 0 ||
-        normalized.status === 403 ||
-        normalized.status === 429 ||
-        normalized.status >= 500
+        !isSilent &&
+        (normalized.status === 0 ||
+          normalized.status === 403 ||
+          normalized.status === 429 ||
+          normalized.status >= 500)
       ) {
         globalErrorHandler?.(normalized);
       }

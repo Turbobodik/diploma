@@ -32,6 +32,7 @@ export const projectService = {
   async createDemoProject(preset?: string): Promise<ProjectItem> {
     const { data } = await httpClient.post<ProjectItem>('/api/v1/projects/demo', null, {
       params: preset ? { preset } : undefined,
+      timeout: 120_000,
     });
     return data;
   },

@@ -7,14 +7,14 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import analysis, auth, claims, documents, projects, system
-from app.core.config import settings
-from app.core.constants import HEADER_REQUEST_ID
-from app.core.exceptions import register_exception_handlers
+from app.core import config as config_mod
+from app.core.constants import HEADER_REQUEST_ID, ErrorCode
+from app.core.exceptions import build_error_response, register_exception_handlers
 from app.core.logging import configure_logging, request_id_ctx
 from app.core.metrics import HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL
 from app.db import init_db_if_sqlite
 
-configure_logging(settings.log_level)
+configure_logging(config_mod.settings.log_level)
 logger = logging.getLogger("factmap.http")
 
 OPENAPI_TAGS = [
@@ -34,6 +34,7 @@ async def _lifespan(_app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    active_settings = config_mod.settings
     app = FastAPI(
         title="FactMap Scholar API",
         version="1.0.0",
@@ -50,22 +51,17 @@ def create_app() -> FastAPI:
         lifespan=_lifespan,
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(settings.cors_origins),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=[HEADER_REQUEST_ID, "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"],
-    )
-
     @app.middleware("http")
     async def request_tracing_and_metrics(request: Request, call_next):
         req_id = request.headers.get(HEADER_REQUEST_ID) or str(uuid4())
         token = request_id_ctx.set(req_id)
         t0 = time.perf_counter()
         try:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                logger.exception("unhandled_exception: %s", exc)
+                response = build_error_response(500, ErrorCode.INTERNAL_ERROR.value, "Internal server error")
         finally:
             elapsed = time.perf_counter() - t0
             request_id_ctx.reset(token)
@@ -83,6 +79,17 @@ def create_app() -> FastAPI:
             elapsed * 1000.0,
         )
         return response
+
+    # Registered last so CORSMiddleware is the outermost user middleware and always
+    # attaches CORS headers to normal responses, domain errors, and 500 responses.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(active_settings.cors_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[HEADER_REQUEST_ID, "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"],
+    )
 
     register_exception_handlers(app)
 

@@ -21,12 +21,12 @@ def extract_document_text(path: Path, media_type: str) -> ExtractedDocument:
     """
     if media_type == "text/plain":
         raw = path.read_text(encoding="utf-8", errors="replace")
-        cleaned = raw.replace("\r\n", "\n").replace("\r", "\n").replace(PAGE_SEPARATOR, "\n")
+        cleaned = raw.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").replace(PAGE_SEPARATOR, "\n")
         return ExtractedDocument(text=cleaned, page_count=None)
 
     reader = PdfReader(str(path))
     pages = [
-        (page.extract_text() or "").replace("\r\n", "\n").replace("\r", "\n").replace(PAGE_SEPARATOR, "\n")
+        (page.extract_text() or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").replace(PAGE_SEPARATOR, "\n")
         for page in reader.pages
     ]
     page_count = len(pages) if pages else None

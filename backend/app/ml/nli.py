@@ -154,8 +154,14 @@ class TransformersNLIClassifier:
         max_length: int = 320,
         class_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
     ) -> None:
+        import os
+
         import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        raw_threads = os.environ.get("ML_NUM_THREADS") or os.environ.get("OMP_NUM_THREADS")
+        if raw_threads and raw_threads.isdigit() and int(raw_threads) > 0:
+            torch.set_num_threads(int(raw_threads))
 
         self.model_name = model_name
         self.batch_size = batch_size
@@ -189,7 +195,7 @@ class TransformersNLIClassifier:
         order = sorted(range(len(pairs)), key=lambda idx: len(pairs[idx][0]) + len(pairs[idx][1]))
         out: list[dict[NliLabel, float] | None] = [None] * len(pairs)
 
-        with self._lock, torch.no_grad():
+        with self._lock, torch.inference_mode():
             for start in range(0, len(order), self.batch_size):
                 batch_indices = order[start : start + self.batch_size]
                 premises = [pairs[i][0] for i in batch_indices]
@@ -205,6 +211,7 @@ class TransformersNLIClassifier:
                 encoded = {k: v.to(self._device) for k, v in encoded.items()}
                 logits = self._model(**encoded).logits
                 probs_tensor = torch.softmax(logits, dim=-1).cpu().tolist()
+                del logits, encoded
                 for orig_idx, row in zip(batch_indices, probs_tensor, strict=True):
                     out[orig_idx] = {
                         self._index_to_label[idx]: float(max(0.0, min(1.0, val)))

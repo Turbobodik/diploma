@@ -35,6 +35,7 @@ EMBEDDING_MODEL="${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingua
 NLI_MODEL="${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}"
 NLI_CLASS_WEIGHTS="${NLI_CLASS_WEIGHTS:-1.5,1.2,1.0}"
 MIN_RETRIEVAL_SCORE="${MIN_RETRIEVAL_SCORE:-0.25}"
+ML_BATCH_SIZE="${ML_BATCH_SIZE:-6}"
 
 if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
   echo "ERROR: PROJECT_ID is not set. Run:" >&2
@@ -214,11 +215,18 @@ gcloud builds submit "${REPO_ROOT}/backend" \
   --config="${REPO_ROOT}/infra/gcp/cloudbuild.backend.yaml" \
   --substitutions="_IMAGE=${API_IMAGE},_INSTALL_ML=${INSTALL_ML},_PRELOAD_ML_MODELS=${PRELOAD_ML_MODELS},_EMBEDDING_MODEL=${EMBEDDING_MODEL},_NLI_MODEL=${NLI_MODEL}"
 
+WEB_URL_REGIONAL="https://${WEB_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
+API_URL_REGIONAL="https://${API_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
+
 EXISTING_WEB_URL="$(gcloud run services describe "${WEB_SERVICE}" \
   --region="${REGION}" \
   --project="${PROJECT_ID}" \
   --format='value(status.url)' 2>/dev/null || true)"
-INITIAL_CORS="${EXISTING_WEB_URL:-http://localhost:5173}"
+if [[ -n "${EXISTING_WEB_URL}" && "${EXISTING_WEB_URL}" != "${WEB_URL_REGIONAL}" ]]; then
+  INITIAL_CORS="${WEB_URL_REGIONAL},${EXISTING_WEB_URL}"
+else
+  INITIAL_CORS="${WEB_URL_REGIONAL}"
+fi
 
 gcloud run deploy "${API_SERVICE}" \
   --project="${PROJECT_ID}" \
@@ -228,27 +236,23 @@ gcloud run deploy "${API_SERVICE}" \
   --service-account="${SA_EMAIL}" \
   --add-cloudsql-instances="${SQL_CONN_NAME}" \
   --set-secrets="DATABASE_URL=factmap-database-url:latest,JWT_SECRET=factmap-jwt-secret:latest" \
-  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
+  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@ML_BATCH_SIZE=${ML_BATCH_SIZE}@OMP_NUM_THREADS=${API_CPU}@MKL_NUM_THREADS=${API_CPU}@OPENBLAS_NUM_THREADS=${API_CPU}@TOKENIZERS_PARALLELISM=false@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
   --port="8000" \
   --cpu="${API_CPU}" \
   --memory="${API_MEMORY}" \
   --timeout="${API_TIMEOUT}" \
+  --concurrency="20" \
   ${CPU_THROTTLE_FLAG} \
   --min-instances="0" \
   --max-instances="2" \
   --ingress="all" \
   --allow-unauthenticated
 
-API_URL="$(gcloud run services describe "${API_SERVICE}" \
-  --region="${REGION}" \
-  --project="${PROJECT_ID}" \
-  --format='value(status.url)')"
-
 echo "==> Step 7/8: Building & deploying Frontend SPA (${WEB_IMAGE})"
 gcloud builds submit "${REPO_ROOT}/frontend" \
   --project="${PROJECT_ID}" \
   --config="${REPO_ROOT}/infra/gcp/cloudbuild.frontend.yaml" \
-  --substitutions="_IMAGE=${WEB_IMAGE},_VITE_API_BASE_URL=${API_URL},_NGINX_CONF=nginx.cloudrun.conf"
+  --substitutions="_IMAGE=${WEB_IMAGE},_VITE_API_BASE_URL=${API_URL_REGIONAL},_NGINX_CONF=nginx.cloudrun.conf"
 
 gcloud run deploy "${WEB_SERVICE}" \
   --project="${PROJECT_ID}" \
@@ -267,15 +271,21 @@ WEB_URL_LEGACY="$(gcloud run services describe "${WEB_SERVICE}" \
   --region="${REGION}" \
   --project="${PROJECT_ID}" \
   --format='value(status.url)')"
-WEB_URL_REGIONAL="https://${WEB_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
-API_URL_REGIONAL="https://${API_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
-CORS_ORIGINS_VALUE="${WEB_URL_REGIONAL},${WEB_URL_LEGACY}"
+if [[ -n "${WEB_URL_LEGACY}" && "${WEB_URL_LEGACY}" != "${WEB_URL_REGIONAL}" ]]; then
+  CORS_ORIGINS_VALUE="${WEB_URL_REGIONAL},${WEB_URL_LEGACY}"
+else
+  CORS_ORIGINS_VALUE="${WEB_URL_REGIONAL}"
+fi
 
-echo "==> Step 8/8: Tightening API CORS_ORIGINS to Cloud Run web origins"
-gcloud run services update "${API_SERVICE}" \
-  --project="${PROJECT_ID}" \
-  --region="${REGION}" \
-  --update-env-vars="^@^CORS_ORIGINS=${CORS_ORIGINS_VALUE}" >/dev/null
+if [[ "${CORS_ORIGINS_VALUE}" != "${INITIAL_CORS}" ]]; then
+  echo "==> Step 8/8: Tightening API CORS_ORIGINS to Cloud Run web origins"
+  gcloud run services update "${API_SERVICE}" \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --update-env-vars="^@^CORS_ORIGINS=${CORS_ORIGINS_VALUE}" >/dev/null
+else
+  echo "==> Step 8/8: API CORS_ORIGINS already matches Cloud Run web origins"
+fi
 
 echo ""
 echo "==> Running live health checks"

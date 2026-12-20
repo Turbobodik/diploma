@@ -10,6 +10,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/app/.cache/huggingface \
+    TOKENIZERS_PARALLELISM=false \
     PORT=8000
 
 COPY requirements.txt requirements-ci.txt ./
