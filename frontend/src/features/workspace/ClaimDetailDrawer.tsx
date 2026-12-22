@@ -1,4 +1,14 @@
-import { BookMarked, BookOpen, ChevronDown, ChevronUp, Info, ShieldAlert, X } from 'lucide-react';
+import {
+  BookMarked,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  Maximize2,
+  Minimize2,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Badge } from '../../components/common/Badge';
@@ -13,8 +23,10 @@ export interface ClaimDetailDrawerProps {
   claim: ClaimItem | null;
   focusedPassageId?: string | null;
   overridingEvidenceId: string | null;
+  isFullscreen?: boolean;
   onOverrideLabel: (evidenceId: string, userLabel: NliLabel | null) => void;
   onOpenContext?: (target: DocumentContextTarget) => void;
+  onToggleFullscreen?: () => void;
   onClose?: () => void;
 }
 
@@ -220,8 +232,10 @@ export function ClaimDetailDrawer({
   claim,
   focusedPassageId = null,
   overridingEvidenceId,
+  isFullscreen = false,
   onOverrideLabel,
   onOpenContext,
+  onToggleFullscreen,
   onClose,
 }: ClaimDetailDrawerProps) {
   const [expandedNeutralClaimId, setExpandedNeutralClaimId] = useState<string | null>(null);
@@ -269,7 +283,7 @@ export function ClaimDetailDrawer({
         <EmptyState
           icon={<BookMarked size={22} />}
           title="Select a claim to inspect"
-          description="Click any claim node on the evidence map or row in the claims table to inspect verbatim passages and override NLI labels."
+          description="Click any claim node on the evidence map or card in the claims list to inspect verbatim passages and override NLI labels."
         />
       </aside>
     );
@@ -280,7 +294,7 @@ export function ClaimDetailDrawer({
 
   return (
     <aside
-      className="surface-card stack-md inspector-drawer-card"
+      className={`surface-card stack-md inspector-drawer-card${isFullscreen ? ' is-fullscreen' : ''}`}
       aria-label="Claim detail inspector"
     >
       <div className="stack-sm">
@@ -291,18 +305,37 @@ export function ClaimDetailDrawer({
               Claim score: {Math.round(claim.confidence * 100)}%
             </Badge>
           </div>
-          {onClose ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              onClick={onClose}
-              aria-label="Close Claim Inspector"
-              id="close-inspector-btn"
-            >
-              <X size={16} aria-hidden="true" />
-            </Button>
-          ) : null}
+          <div className="cluster">
+            {onToggleFullscreen ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={onToggleFullscreen}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+                title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+                id="toggle-inspector-fullscreen-btn"
+              >
+                {isFullscreen ? (
+                  <Minimize2 size={15} aria-hidden="true" />
+                ) : (
+                  <Maximize2 size={15} aria-hidden="true" />
+                )}
+              </Button>
+            ) : null}
+            {onClose ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={onClose}
+                aria-label="Close Claim Inspector"
+                id="close-inspector-btn"
+              >
+                <X size={16} aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
         </div>
         <blockquote className="claim-quote">{claim.text}</blockquote>
         <div className="cluster text-muted">
@@ -367,18 +400,20 @@ export function ClaimDetailDrawer({
             </span>
           </div>
         ) : (
-          verdictEvidence.map((edge) => (
-            <EvidenceCard
-              key={edge.id}
-              edge={edge}
-              claimText={claim.text}
-              claimSourceDocId={claim.source_document_id}
-              isFocused={focusedPassageId === edge.passage_id}
-              overriding={overridingEvidenceId === edge.id}
-              onOverrideLabel={onOverrideLabel}
-              onOpenContext={onOpenContext}
-            />
-          ))
+          <div className={isFullscreen ? 'inspector-evidence-grid' : 'stack-sm'}>
+            {verdictEvidence.map((edge) => (
+              <EvidenceCard
+                key={edge.id}
+                edge={edge}
+                claimText={claim.text}
+                claimSourceDocId={claim.source_document_id}
+                isFocused={focusedPassageId === edge.passage_id}
+                overriding={overridingEvidenceId === edge.id}
+                onOverrideLabel={onOverrideLabel}
+                onOpenContext={onOpenContext}
+              />
+            ))}
+          </div>
         )}
       </div>
 

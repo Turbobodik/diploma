@@ -1,4 +1,11 @@
-import { CheckCircle2, ChevronDown, ChevronUp, Compass, XCircle } from 'lucide-react';
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  XCircle,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import type { ClaimItem, EvidenceItem } from '../../models/api';
@@ -130,9 +137,15 @@ export function BigPictureSummary({
                       onClick={() => onFocusClaim(claim.id)}
                     >
                       <span className="big-picture-claim">{claim.text}</span>
-                      <span className="big-picture-meta text-muted">
-                        Confirmed by {shortenDocName(topEvidence.document_name)}
-                        {count > 1 ? ` (+${count - 1})` : ''}
+                      <span className="big-picture-meta-row text-muted">
+                        <span>
+                          Confirmed by {shortenDocName(topEvidence.document_name)}
+                          {count > 1 ? ` (+${count - 1})` : ''}
+                        </span>
+                        <span className="big-picture-open-hint">
+                          Open
+                          <ArrowUpRight size={13} aria-hidden="true" />
+                        </span>
                       </span>
                     </button>
                   </li>
@@ -160,9 +173,15 @@ export function BigPictureSummary({
                       onClick={() => onFocusClaim(claim.id)}
                     >
                       <span className="big-picture-claim">{claim.text}</span>
-                      <span className="big-picture-meta text-muted">
-                        Refuted by {shortenDocName(topEvidence.document_name)}
-                        {count > 1 ? ` (+${count - 1})` : ''}
+                      <span className="big-picture-meta-row text-muted">
+                        <span>
+                          Refuted by {shortenDocName(topEvidence.document_name)}
+                          {count > 1 ? ` (+${count - 1})` : ''}
+                        </span>
+                        <span className="big-picture-open-hint">
+                          Open
+                          <ArrowUpRight size={13} aria-hidden="true" />
+                        </span>
                       </span>
                     </button>
                   </li>

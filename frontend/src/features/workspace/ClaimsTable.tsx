@@ -264,7 +264,13 @@ function ClaimCard({
         </div>
       </header>
 
-      <p className="claim-card-text">{claim.text}</p>
+      <button
+        type="button"
+        className="claim-card-text-btn"
+        onClick={() => onSelectClaim(claim.id)}
+      >
+        {claim.text}
+      </button>
 
       {displayedEvidence.length > 0 ? (
         <div className="claim-evidence-list" aria-label="Supporting and refuting passages">

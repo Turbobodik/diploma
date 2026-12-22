@@ -115,6 +115,42 @@
   box-shadow: var(--shadow-sm);
 }
 
+.inspector-fullscreen-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(0.75rem, 2.5vw, 2rem);
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+.inspector-fullscreen-shell {
+  width: min(68rem, 100%);
+  height: min(92vh, 56rem);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.inspector-fullscreen-shell .inspector-drawer-card.is-fullscreen {
+  height: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: clamp(1.25rem, 2.5vw, 2rem);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg, 0 24px 60px rgba(0, 0, 0, 0.28));
+  background: var(--bg-surface);
+}
+
+.inspector-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--space-3);
+}
+
 /* Document Dropzone */
 .dropzone {
   border: 2px dashed var(--border-strong);
@@ -858,6 +894,7 @@
 
 .big-picture-item:hover {
   border-color: var(--accent-primary);
+  box-shadow: var(--shadow-xs);
 }
 
 .big-picture-claim {
@@ -866,8 +903,21 @@
   color: var(--text-primary);
 }
 
-.big-picture-meta {
+.big-picture-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
   font-size: 0.75rem;
+}
+
+.big-picture-open-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  font-weight: 600;
+  color: var(--accent-primary-text);
+  flex-shrink: 0;
 }
 
 .big-picture-empty {
@@ -996,13 +1046,23 @@
   color: var(--accent-primary-text);
 }
 
-.claim-card-text {
+.claim-card-text-btn {
   margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
   font-size: 1rem;
   line-height: 1.55;
   font-weight: 500;
   color: var(--text-primary);
   text-align: left;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+
+.claim-card-text-btn:hover {
+  color: var(--accent-primary-text);
 }
 
 .claim-evidence-list {

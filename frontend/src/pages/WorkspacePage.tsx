@@ -113,6 +113,7 @@ export default function WorkspacePage() {
   );
   const [selectedPassageId, setSelectedPassageId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [inspectorFullscreen, setInspectorFullscreen] = useState<boolean>(false);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [contextTarget, setContextTarget] = useState<DocumentContextTarget | null>(null);
@@ -154,11 +155,21 @@ export default function WorkspacePage() {
         pendingDeleteDoc === null
       ) {
         setInspectorOpen(false);
+        setInspectorFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [contextTarget, renameOpen, pendingDeleteDoc]);
+
+  useEffect(() => {
+    if (!inspectorOpen || !inspectorFullscreen || !selectedClaim) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [inspectorOpen, inspectorFullscreen, selectedClaim]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -604,6 +615,7 @@ export default function WorkspacePage() {
             onFocusClaim={(claimId) => {
               setSelectedPassageId(null);
               dispatch(selectClaim(claimId));
+              setInspectorFullscreen(true);
               setInspectorOpen(true);
             }}
           />
@@ -751,11 +763,13 @@ export default function WorkspacePage() {
                   hasActiveFilters={hasActiveFilters}
                   onSelectClaim={(claimId) => {
                     setSelectedPassageId(null);
+                    setInspectorFullscreen(false);
                     setInspectorOpen(true);
                     dispatch(selectClaim(claimId));
                   }}
                   onSelectPassage={(passageId) => {
                     setSelectedPassageId(passageId);
+                    setInspectorFullscreen(false);
                     setInspectorOpen(true);
                   }}
                   onResetFilters={() => dispatch(resetWorkspaceFilters())}
@@ -772,6 +786,7 @@ export default function WorkspacePage() {
                   overridingEvidenceId={overridingEvidenceId}
                   onSelectClaim={(claimId) => {
                     setSelectedPassageId(null);
+                    setInspectorFullscreen(true);
                     setInspectorOpen(true);
                     dispatch(selectClaim(claimId));
                   }}
@@ -790,7 +805,10 @@ export default function WorkspacePage() {
                 variant="primary"
                 size="sm"
                 className="inspector-reopen-btn"
-                onClick={() => setInspectorOpen(true)}
+                onClick={() => {
+                  setInspectorFullscreen(false);
+                  setInspectorOpen(true);
+                }}
                 id="open-inspector-btn"
               >
                 <PanelRightOpen size={15} aria-hidden="true" />
@@ -798,21 +816,67 @@ export default function WorkspacePage() {
               </Button>
             ) : null}
 
-            {selectedClaim && inspectorOpen ? (
+            {selectedClaim && inspectorOpen && !inspectorFullscreen ? (
               <div className="inspector-overlay" role="region" aria-label="Claim Inspector overlay">
                 <ClaimDetailDrawer
                   claim={selectedClaim}
                   focusedPassageId={selectedPassageId}
                   overridingEvidenceId={overridingEvidenceId}
+                  isFullscreen={false}
+                  onToggleFullscreen={() => setInspectorFullscreen(true)}
                   onOverrideLabel={(evidenceId, userLabel) =>
                     void dispatch(overrideEvidenceThunk({ evidenceId, userLabel }))
                   }
                   onOpenContext={(target) => setContextTarget(target)}
-                  onClose={() => setInspectorOpen(false)}
+                  onClose={() => {
+                    setInspectorOpen(false);
+                    setInspectorFullscreen(false);
+                  }}
                 />
               </div>
             ) : null}
           </div>
+
+          {selectedClaim && inspectorOpen && inspectorFullscreen ? (
+            <div
+              className="inspector-fullscreen-backdrop"
+              onClick={() => {
+                setInspectorOpen(false);
+                setInspectorFullscreen(false);
+              }}
+            >
+              <div
+                className="inspector-fullscreen-shell"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Claim Inspector overlay"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <ClaimDetailDrawer
+                  claim={selectedClaim}
+                  focusedPassageId={selectedPassageId}
+                  overridingEvidenceId={overridingEvidenceId}
+                  isFullscreen
+                  onToggleFullscreen={() => {
+                    if (viewMode === 'map') {
+                      setInspectorFullscreen(false);
+                    } else {
+                      setInspectorOpen(false);
+                      setInspectorFullscreen(false);
+                    }
+                  }}
+                  onOverrideLabel={(evidenceId, userLabel) =>
+                    void dispatch(overrideEvidenceThunk({ evidenceId, userLabel }))
+                  }
+                  onOpenContext={(target) => setContextTarget(target)}
+                  onClose={() => {
+                    setInspectorOpen(false);
+                    setInspectorFullscreen(false);
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
 
           <QuickVerifyPanel
             projectId={projectId}
