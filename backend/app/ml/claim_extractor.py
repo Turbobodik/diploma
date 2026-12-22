@@ -36,6 +36,14 @@ _REDUNDANT_OPENER = re.compile(
     re.IGNORECASE,
 )
 
+_DANGLING_ANAPHORA = re.compile(
+    r"^(?:это|этот|эта|эти|он|она|оно|они|его|её|ее|их|такой|такая|такое|такие|"
+    r"данный|данная|данное|данные|подобный|подобная|подобное|подобные|"
+    r"при\s+этом|в\s+этой\s+связи|в\s+данном\s+случае|"
+    r"this|these|that|those|it|they|their|such)\b",
+    re.IGNORECASE,
+)
+
 _FINDING_VERBS = re.compile(
     r"\b(?:show|shows|showed|shown|demonstrate|demonstrates|demonstrated|find|finds|found|"
     r"indicate|indicates|indicated|suggest|suggests|suggested|confirm|confirms|confirmed|"
@@ -180,6 +188,8 @@ def _linguistic_score(sentence: str) -> float:
         score -= 0.14
     if _REDUNDANT_OPENER.match(sentence.strip()):
         score -= 0.08
+    if _DANGLING_ANAPHORA.match(sentence.strip()):
+        score -= 0.25
     if _META_DISCOURSE.search(sentence):
         score -= 0.45
     if _METHOD_SETUP.search(sentence):
@@ -304,7 +314,26 @@ class LocalClaimExtractor:
         if not all_spans:
             return []
 
-        candidates = [(s, e, extracted_text[s:e]) for (s, e) in all_spans if _is_candidate_sentence(extracted_text[s:e])]
+        candidates: list[tuple[int, int, str]] = []
+        for idx, (s, e) in enumerate(all_spans):
+            sent = extracted_text[s:e]
+            if not _is_candidate_sentence(sent):
+                continue
+            if _DANGLING_ANAPHORA.match(sent.strip()) and idx > 0:
+                prev_s, prev_e = all_spans[idx - 1]
+                gap = extracted_text[prev_e:s]
+                prev_sent = extracted_text[prev_s:prev_e]
+                if (
+                    "\f" not in gap
+                    and "\n\n" not in gap
+                    and (e - prev_s) <= 420
+                    and _is_candidate_sentence(prev_sent)
+                    and not _META_DISCOURSE.search(prev_sent)
+                    and not _DANGLING_ANAPHORA.match(prev_sent.strip())
+                ):
+                    candidates.append((prev_s, e, extracted_text[prev_s:e]))
+                    continue
+            candidates.append((s, e, sent))
         if not candidates:
             # Guarantee >=1 claim on valid short scientific samples (US-03)
             s, e = max(all_spans, key=lambda pair: pair[1] - pair[0])

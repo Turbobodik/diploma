@@ -121,6 +121,46 @@ def _split_block(text: str, block_start: int, block_end: int, out: list[tuple[in
         out.append(tail)
 
 
+_COMPLETE_SENTENCE_END = re.compile(r"[.!?][\"'”’»)\]]*$")
+
+
+def _filter_pdf_page_fragments(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Drop broken mid-sentence tails/heads right across PDF page boundaries (`\\f`).
+
+    Preserves exact char offsets and falls back to original page spans if a page has
+    no complete sentences at all.
+    """
+    if not spans:
+        return spans
+
+    by_page: dict[int, list[tuple[int, int]]] = {}
+    for s, e in spans:
+        p = page_number_at(text, s, is_pdf=True) or 1
+        by_page.setdefault(p, []).append((s, e))
+
+    cleaned: list[tuple[int, int]] = []
+    for page_no in sorted(by_page):
+        page_spans = by_page[page_no]
+        kept = list(page_spans)
+        # Drop leading lowercase continuation carried over from previous page
+        if len(kept) > 1 and text[kept[0][0]].islower():
+            kept = kept[1:]
+        # Drop trailing incomplete sentence cut off at the bottom of the page
+        if len(kept) > 1 and not _COMPLETE_SENTENCE_END.search(text[kept[-1][0] : kept[-1][1]].rstrip()):
+            kept = kept[:-1]
+        # Drop single-span page fragment only when other pages exist and it has no terminal punctuation
+        if (
+            len(kept) == 1
+            and len(by_page) > 1
+            and not _COMPLETE_SENTENCE_END.search(text[kept[0][0] : kept[0][1]].rstrip())
+            and (kept[0][1] - kept[0][0]) < 260
+        ):
+            kept = []
+        cleaned.extend(kept)
+
+    return cleaned or spans
+
+
 def split_passages(
     text: str,
     *,
@@ -131,10 +171,13 @@ def split_passages(
     """Build sentence-aware passages while preserving exact offsets in `text`.
 
     Never crosses a page break (`\\f`) so every passage maps to a single page.
+    For PDFs, drops incomplete mid-sentence fragments cut off at page boundaries.
     """
     sentence_spans = split_sentences_with_spans(text)
     if not sentence_spans:
         return []
+    if is_pdf:
+        sentence_spans = _filter_pdf_page_fragments(text, sentence_spans)
 
     passages: list[PassageSpan] = []
     group_start: int | None = None

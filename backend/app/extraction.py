@@ -46,6 +46,12 @@ def clean_pdf_page_text(raw: str) -> str:
 
     # 2. Unwrap wrapped prose lines while keeping blank lines, headings, and citation items intact
     lines = [line.strip() for line in text.split("\n")]
+    # Drop standalone page-number lines at top/bottom of a PDF page (e.g. "100", "- 12 -")
+    while lines and (not lines[0] or re.fullmatch(r"[-–—\s]*\d{1,4}[-–—\s]*", lines[0])):
+        lines.pop(0)
+    while lines and (not lines[-1] or re.fullmatch(r"[-–—\s]*\d{1,4}[-–—\s]*", lines[-1])):
+        lines.pop()
+
     merged: list[str] = []
     for line in lines:
         if not line:

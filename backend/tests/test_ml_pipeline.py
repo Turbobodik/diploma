@@ -328,5 +328,35 @@ def test_claim_extractor_rejects_truncated_pdf_fragments_and_supports_groq_provi
     assert groq_nli.predict_batch([("p", "h")])[0].label == "neutral"
 
 
+def test_anaphora_claim_expands_to_include_subject_and_pdf_passages_drop_broken_tails():
+    # 1. Dangling "Это..." claim pulls in its preceding same-paragraph sentence so subject is clear
+    doc_text = (
+        "ИИ-ассистенты берут на себя рутинный поиск и первичный анализ данных. "
+        "Это приводит к когнитивной разгрузке, освобождая ресурсы мозга для более творческих задач."
+    )
+    extractor = LocalClaimExtractor(mode="hybrid", threshold=0.42, embedder=StubEmbedder())
+    claims = extractor.extract(doc_text, is_pdf=False)
+    assert len(claims) == 1
+    assert claims[0].text.startswith("ИИ-ассистенты берут на себя")
+    assert "когнитивной разгрузке" in claims[0].text
+    assert doc_text[claims[0].char_start : claims[0].char_end] == claims[0].text
+
+    # 2. Truncated mid-sentence fragment at PDF page break is dropped from evidence passages
+    pdf_text = (
+        "Первое полноценное предложение подтверждает рост когнитивной нагрузки при работе с ИИ. "
+        "Происходит замещение собственных когнитивных усилий алгоритмизированными решениями ИИ или же искусственная нейронная"
+        + PAGE_SEPARATOR
+        + "сеть берет на себя часть анализа. Второе полное предложение описывает снижение критического мышления."
+    )
+    passages = split_passages(pdf_text, is_pdf=True, target_chars=420)
+    assert len(passages) == 2
+    assert "искусственная нейронная" not in passages[0].text
+    assert passages[0].text.endswith(".")
+    assert not passages[1].text.startswith("сеть ")
+    for p in passages:
+        assert pdf_text[p.char_start : p.char_end] == p.text
+
+
+
 
 
