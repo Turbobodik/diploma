@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi import APIRouter, Response
 
 from app.core.config import settings
@@ -27,6 +29,9 @@ def health() -> HealthOut:
     elif settings.gemini_api_key:
         active_backend = f"{settings.ml_backend}+gemini"
         active_nli = f"gemini:{settings.gemini_model}"
+    elif settings.local_llm_model_path:
+        active_backend = f"{settings.ml_backend}+local-llm"
+        active_nli = f"local-llm:{Path(settings.local_llm_model_path).stem}"
     else:
         active_backend = settings.ml_backend
         active_nli = settings.nli_model

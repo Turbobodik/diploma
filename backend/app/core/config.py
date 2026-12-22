@@ -75,6 +75,9 @@ class Settings:
     llm_api_key: str = ""
     llm_model: str = "llama-3.3-70b-versatile"
     llm_base_url: str = "https://api.groq.com/openai/v1"
+    local_llm_model_path: str = ""
+    local_llm_n_ctx: int = 2048
+    local_llm_threads: int = 0
 
 
 _EPHEMERAL_FALLBACK_SECRET = secrets.token_urlsafe(48)
@@ -132,6 +135,9 @@ def load_settings() -> Settings:
         llm_model=os.environ.get("LLM_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
         llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.groq.com/openai/v1").strip()
         or "https://api.groq.com/openai/v1",
+        local_llm_model_path=os.environ.get("LOCAL_LLM_MODEL_PATH", "").strip(),
+        local_llm_n_ctx=max(1024, int(os.environ.get("LOCAL_LLM_N_CTX", "2048"))),
+        local_llm_threads=max(0, int(os.environ.get("LOCAL_LLM_THREADS", "0"))),
     )
 
 

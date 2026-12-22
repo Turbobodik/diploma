@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 from sqlalchemy import delete, select
@@ -27,6 +28,7 @@ from app.ml.gemini import (
     OpenAICompatClient,
     StructuredLLMClient,
 )
+from app.ml.local_llm import LocalLlamaClaimExtractor, LocalLlamaNLIClassifier, LocalLlamaRuntime
 from app.ml.nli import NLIClassifier, StubNLIClassifier, TransformersNLIClassifier
 from app.models.orm import (
     AnalysisJob,
@@ -45,7 +47,7 @@ logger = logging.getLogger("factmap.pipeline")
 class MLComponents:
     embedder: Embedder
     nli: NLIClassifier
-    claim_extractor: LocalClaimExtractor | GeminiClaimExtractor
+    claim_extractor: LocalClaimExtractor | GeminiClaimExtractor | LocalLlamaClaimExtractor
 
 
 _cache_lock = threading.Lock()
@@ -80,6 +82,9 @@ def _build_llm_client(cfg: Settings) -> StructuredLLMClient | None:
 
 
 def build_ml_components(cfg: Settings) -> MLComponents:
+    llm_client = _build_llm_client(cfg)
+    use_local_llm = bool(cfg.local_llm_model_path) and llm_client is None
+
     if cfg.ml_backend == "stub":
         embedder: Embedder = StubEmbedder()
         local_nli: NLIClassifier = StubNLIClassifier()
@@ -89,14 +94,18 @@ def build_ml_components(cfg: Settings) -> MLComponents:
             device=cfg.ml_device,
             batch_size=cfg.ml_batch_size,
         )
-        local_nli = TransformersNLIClassifier(
-            cfg.nli_model,
-            device=cfg.ml_device,
-            batch_size=cfg.ml_batch_size,
-            max_length=cfg.nli_max_length,
-            class_weights=cfg.nli_class_weights,
-            min_verdict_confidence=cfg.nli_min_confidence,
-        )
+        # Skip loading mDeBERTa (~1.1 GB RAM) when the self-hosted GGUF LLM handles NLI.
+        if use_local_llm:
+            local_nli = StubNLIClassifier()
+        else:
+            local_nli = TransformersNLIClassifier(
+                cfg.nli_model,
+                device=cfg.ml_device,
+                batch_size=cfg.ml_batch_size,
+                max_length=cfg.nli_max_length,
+                class_weights=cfg.nli_class_weights,
+                min_verdict_confidence=cfg.nli_min_confidence,
+            )
     else:
         raise ValueError(f"Unsupported ML_BACKEND={cfg.ml_backend!r} (expected 'transformers' or 'stub')")
 
@@ -108,9 +117,8 @@ def build_ml_components(cfg: Settings) -> MLComponents:
         nli_classifier=local_nli if cfg.claim_mode == "nli" else None,
     )
 
-    llm_client = _build_llm_client(cfg)
     if llm_client is not None:
-        extractor: LocalClaimExtractor | GeminiClaimExtractor = GeminiClaimExtractor(
+        extractor: LocalClaimExtractor | GeminiClaimExtractor | LocalLlamaClaimExtractor = GeminiClaimExtractor(
             client=llm_client,
             fallback=local_extractor,
             max_claims_per_doc=cfg.max_claims_per_doc,
@@ -121,6 +129,24 @@ def build_ml_components(cfg: Settings) -> MLComponents:
             min_verdict_confidence=max(0.65, cfg.nli_min_confidence),
         )
         return MLComponents(embedder=embedder, nli=nli, claim_extractor=extractor)
+
+    if use_local_llm:
+        runtime = LocalLlamaRuntime(
+            cfg.local_llm_model_path,
+            n_ctx=cfg.local_llm_n_ctx,
+            n_threads=cfg.local_llm_threads,
+        )
+        local_llm_extractor = LocalLlamaClaimExtractor(
+            runtime=runtime,
+            base_extractor=local_extractor,
+            max_claims_per_doc=cfg.max_claims_per_doc,
+        )
+        local_llm_nli = LocalLlamaNLIClassifier(
+            runtime=runtime,
+            fallback=local_nli,
+            min_verdict_confidence=max(0.70, cfg.nli_min_confidence),
+        )
+        return MLComponents(embedder=embedder, nli=local_llm_nli, claim_extractor=local_llm_extractor)
 
     return MLComponents(embedder=embedder, nli=local_nli, claim_extractor=local_extractor)
 
@@ -135,6 +161,8 @@ def get_ml_components(cfg: Settings | None = None) -> MLComponents:
         if active.llm_api_key
         else f"gemini:{active.gemini_model}"
         if active.gemini_api_key
+        else f"local-llm:{Path(active.local_llm_model_path).stem}"
+        if active.local_llm_model_path
         else "off"
     )
     key = (
@@ -149,6 +177,9 @@ def get_ml_components(cfg: Settings | None = None) -> MLComponents:
         active.max_claims_per_doc,
         active.ml_batch_size,
         active.ml_device,
+        active.local_llm_model_path,
+        active.local_llm_n_ctx,
+        active.local_llm_threads,
         active_llm_label,
     )
     with _cache_lock:

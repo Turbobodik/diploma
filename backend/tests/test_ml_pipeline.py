@@ -357,6 +357,112 @@ def test_anaphora_claim_expands_to_include_subject_and_pdf_passages_drop_broken_
         assert pdf_text[p.char_start : p.char_end] == p.text
 
 
+def test_local_llama_claim_extractor_rewrites_guards_cjk_and_preserves_spans():
+    from app.ml.local_llm import LocalLlamaClaimExtractor, _has_unexpected_cjk
+
+    assert _has_unexpected_cjk("Нейросеть ослабляет 能力 человека.", "Нейросеть ослабляет навыки.") is True
+    assert _has_unexpected_cjk("Нейросеть ослабляет когнитивные навыки.", "Нейросеть ослабляет навыки.") is False
+
+    class _StubRuntime:
+        model_label = "qwen2.5-3b-instruct-q4_k_m"
+
+        def __init__(self, responses: list[dict | Exception]) -> None:
+            self._responses = list(responses)
+            self._idx = 0
+
+        def chat_json(self, **_kwargs):
+            item = self._responses[min(self._idx, len(self._responses) - 1)]
+            self._idx += 1
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    doc_text = (
+        "Таким образом, постоянная подключенность к цифровым технологиям не обеспечивает усиление "
+        "умственных способностей индивида, напротив, нейросеть ослабляет когнитивные навыки.\n\n"
+        "Легкость получения ответов от ИИ снижает субъективную сложность познавательной задачи."
+    )
+    base = LocalClaimExtractor(mode="hybrid", threshold=0.42, embedder=StubEmbedder())
+
+    runtime = _StubRuntime(
+        [
+            {"claim": "Постоянное использование нейросетей ослабляет когнитивные навыки человека."},
+            {"claim": "Легкость ответов ИИ снижает 认知 сложность задачи."},  # CJK -> must reject & keep original
+        ]
+    )
+    extractor = LocalLlamaClaimExtractor(
+        runtime=runtime,  # type: ignore[arg-type]
+        base_extractor=base,
+        max_claims_per_doc=6,
+    )
+    claims = extractor.extract(doc_text, is_pdf=False)
+    assert len(claims) == 2
+    assert claims[0].text == "Постоянное использование нейросетей ослабляет когнитивные навыки человека."
+    assert claims[0].extractor_name == "local-llm-claim-v1:qwen2.5-3b-instruct-q4_k_m"
+    assert claims[0].char_start >= 0 and claims[0].char_end > claims[0].char_start
+    # Second claim had CJK leakage so original candidate was preserved cleanly
+    assert "认知" not in claims[1].text
+    assert "субъективную сложность" in claims[1].text
+
+    # On runtime failure, gracefully keeps base candidate text without raising
+    failing_ext = LocalLlamaClaimExtractor(
+        runtime=_StubRuntime([RuntimeError("llama crash")]),  # type: ignore[arg-type]
+        base_extractor=base,
+        max_claims_per_doc=6,
+    )
+    fb_claims = failing_ext.extract(doc_text, is_pdf=False)
+    assert len(fb_claims) == 2
+
+
+def test_local_llama_nli_classifier_verdicts_confidence_floor_and_fallback():
+    from app.ml.local_llm import LocalLlamaNLIClassifier
+    from app.ml.nli import StubNLIClassifier
+
+    class _StubRuntime:
+        model_label = "qwen2.5-3b-instruct-q4_k_m"
+
+        def __init__(self, responses: list[dict | Exception]) -> None:
+            self._responses = list(responses)
+            self._idx = 0
+
+        def chat_json(self, **_kwargs):
+            item = self._responses[min(self._idx, len(self._responses) - 1)]
+            self._idx += 1
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    pairs = [
+        ("Исследование подтверждает, что ИИ снижает критическое мышление.", "ИИ ослабляет критическое мышление."),
+        ("Опрос показал, что ИИ усиливает аналитические навыки студентов.", "ИИ ослабляет критическое мышление."),
+        ("Смартфоны используются студентами в быту.", "ИИ ослабляет критическое мышление."),
+    ]
+    runtime = _StubRuntime(
+        [
+            {"label": "entailment", "confidence": 0.92},
+            {"label": "contradiction", "confidence": 0.89},
+            {"label": "entailment", "confidence": 0.55},  # below 0.70 floor -> neutral
+        ]
+    )
+    verifier = LocalLlamaNLIClassifier(
+        runtime=runtime,  # type: ignore[arg-type]
+        fallback=StubNLIClassifier(),
+        min_verdict_confidence=0.70,
+    )
+    preds = verifier.predict_batch(pairs)
+    assert [p.label for p in preds] == ["entailment", "contradiction", "neutral"]
+    assert preds[0].model_name == "local-llm-nli-v1:qwen2.5-3b-instruct-q4_k_m"
+
+    # Fallback kicks in per-pair when local runtime throws
+    fb_verifier = LocalLlamaNLIClassifier(
+        runtime=_StubRuntime([RuntimeError("oom")]),  # type: ignore[arg-type]
+        fallback=StubNLIClassifier(),
+    )
+    fb_preds = fb_verifier.predict_batch(pairs)
+    assert len(fb_preds) == 3
+    assert fb_preds[0].model_name == "stub-overlap-v1"
+
+
 
 
 
