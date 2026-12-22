@@ -25,6 +25,7 @@ import { Modal } from '../components/common/Modal';
 import { Select } from '../components/common/Select';
 import { Skeleton } from '../components/common/Skeleton';
 import { AnalysisProgress } from '../features/workspace/AnalysisProgress';
+import { BigPictureSummary } from '../features/workspace/BigPictureSummary';
 import { ClaimDetailDrawer } from '../features/workspace/ClaimDetailDrawer';
 import { ClaimsTable } from '../features/workspace/ClaimsTable';
 import {
@@ -597,6 +598,16 @@ export default function WorkspacePage() {
 
           {showPipelineProgress ? <AnalysisProgress jobs={jobs} /> : null}
 
+          <BigPictureSummary
+            claims={sortedClaims}
+            documentCount={readyDocsCount}
+            onFocusClaim={(claimId) => {
+              setSelectedPassageId(null);
+              dispatch(selectClaim(claimId));
+              setInspectorOpen(true);
+            }}
+          />
+
           <section
             className="surface-card surface-card-compact stack-sm"
             aria-label="Filter evidence"
@@ -758,12 +769,16 @@ export default function WorkspacePage() {
                   sortDirection={filters.sortDirection}
                   includeNeutral={filters.includeNeutral}
                   hasActiveFilters={hasActiveFilters}
+                  overridingEvidenceId={overridingEvidenceId}
                   onSelectClaim={(claimId) => {
                     setSelectedPassageId(null);
                     setInspectorOpen(true);
                     dispatch(selectClaim(claimId));
                   }}
                   onOpenContext={(target) => setContextTarget(target)}
+                  onOverrideLabel={(evidenceId, userLabel) =>
+                    void dispatch(overrideEvidenceThunk({ evidenceId, userLabel }))
+                  }
                   onResetFilters={() => dispatch(resetWorkspaceFilters())}
                   onSort={(field) => dispatch(setClaimSort({ field }))}
                 />

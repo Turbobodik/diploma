@@ -40,7 +40,9 @@ MAX_CLAIMS_PER_DOC="${MAX_CLAIMS_PER_DOC:-12}"
 PASSAGE_TARGET_CHARS="${PASSAGE_TARGET_CHARS:-420}"
 TOP_K="${TOP_K:-3}"
 ML_BATCH_SIZE="${ML_BATCH_SIZE:-6}"
-# Optional Google AI Studio (Gemini Free Tier) for concise claim distillation & NLI verification
+# Optional free LLM layer: Groq Free Tier (preferred, works in EU without card) or Gemini
+GROQ_API_KEY="${GROQ_API_KEY:-}"
+GROQ_MODEL="${GROQ_MODEL:-llama-3.3-70b-versatile}"
 GEMINI_API_KEY="${GEMINI_API_KEY:-}"
 GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
 
@@ -179,6 +181,21 @@ else
 fi
 
 API_SECRETS="DATABASE_URL=factmap-database-url:latest,JWT_SECRET=factmap-jwt-secret:latest"
+if [[ -n "${GROQ_API_KEY}" ]]; then
+  if ! gcloud secrets describe factmap-groq-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud secrets create factmap-groq-api-key \
+      --replication-policy="automatic" \
+      --project="${PROJECT_ID}"
+  fi
+  printf '%s' "${GROQ_API_KEY}" | \
+    gcloud secrets versions add factmap-groq-api-key --data-file=- --project="${PROJECT_ID}" >/dev/null
+  API_SECRETS="${API_SECRETS},GROQ_API_KEY=factmap-groq-api-key:latest"
+  echo "    Stored secret: factmap-groq-api-key (Groq Free Tier)"
+elif gcloud secrets describe factmap-groq-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  API_SECRETS="${API_SECRETS},GROQ_API_KEY=factmap-groq-api-key:latest"
+  echo "    Secret 'factmap-groq-api-key' already exists (attaching to Cloud Run)."
+fi
+
 if [[ -n "${GEMINI_API_KEY}" ]]; then
   if ! gcloud secrets describe factmap-gemini-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
     gcloud secrets create factmap-gemini-api-key \
@@ -265,7 +282,7 @@ gcloud run deploy "${API_SERVICE}" \
   --service-account="${SA_EMAIL}" \
   --add-cloudsql-instances="${SQL_CONN_NAME}" \
   --set-secrets="${API_SECRETS}" \
-  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@NLI_MIN_CONFIDENCE=${NLI_MIN_CONFIDENCE}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@MAX_CLAIMS_PER_DOC=${MAX_CLAIMS_PER_DOC}@PASSAGE_TARGET_CHARS=${PASSAGE_TARGET_CHARS}@TOP_K=${TOP_K}@GEMINI_MODEL=${GEMINI_MODEL}@ML_BATCH_SIZE=${ML_BATCH_SIZE}@OMP_NUM_THREADS=${API_CPU}@MKL_NUM_THREADS=${API_CPU}@OPENBLAS_NUM_THREADS=${API_CPU}@TOKENIZERS_PARALLELISM=false@ML_PREWARM=true${HF_OFFLINE_VARS}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
+  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@NLI_MIN_CONFIDENCE=${NLI_MIN_CONFIDENCE}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@MAX_CLAIMS_PER_DOC=${MAX_CLAIMS_PER_DOC}@PASSAGE_TARGET_CHARS=${PASSAGE_TARGET_CHARS}@TOP_K=${TOP_K}@GROQ_MODEL=${GROQ_MODEL}@GEMINI_MODEL=${GEMINI_MODEL}@ML_BATCH_SIZE=${ML_BATCH_SIZE}@OMP_NUM_THREADS=${API_CPU}@MKL_NUM_THREADS=${API_CPU}@OPENBLAS_NUM_THREADS=${API_CPU}@TOKENIZERS_PARALLELISM=false@ML_PREWARM=true${HF_OFFLINE_VARS}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
   --port="8000" \
   --cpu="${API_CPU}" \
   --memory="${API_MEMORY}" \

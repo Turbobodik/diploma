@@ -301,4 +301,32 @@ def test_gemini_nli_classifier_batches_applies_confidence_floor_and_falls_back()
     assert fb_preds[0].model_name == "stub-overlap-v1"
 
 
+def test_claim_extractor_rejects_truncated_pdf_fragments_and_supports_groq_provider():
+    from app.ml.gemini import GeminiClaimExtractor, GeminiNLIClassifier
+    from app.ml.nli import StubNLIClassifier
+
+    text = (
+        "В результате постоянно растет влияние объективированного уровня духовной сферы, который во все большей мере\n\n"
+        "Легкость получения информации при общении с искусственным интеллектом снижает субъективную сложность задачи."
+    )
+    extractor = LocalClaimExtractor(mode="hybrid", threshold=0.42, embedder=StubEmbedder())
+    claims = extractor.extract(text, is_pdf=True)
+    assert len(claims) == 1
+    assert claims[0].text.endswith(".")
+
+    class _StubGroqClient:
+        provider = "groq"
+        model = "llama-3.3-70b-versatile"
+
+        def generate_json(self, **_kwargs):
+            return {"verdicts": [{"id": 0, "label": "neutral", "confidence": 0.91}]}
+
+    groq_ext = GeminiClaimExtractor(client=_StubGroqClient(), fallback=extractor)  # type: ignore[arg-type]
+    groq_nli = GeminiNLIClassifier(client=_StubGroqClient(), fallback=StubNLIClassifier())  # type: ignore[arg-type]
+    assert groq_ext.name == "groq-claim-v1:llama-3.3-70b-versatile"
+    assert groq_nli.model_name == "groq-nli-v1:llama-3.3-70b-versatile"
+    assert groq_nli.predict_batch([("p", "h")])[0].label == "neutral"
+
+
+
 

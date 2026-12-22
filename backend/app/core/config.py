@@ -69,6 +69,12 @@ class Settings:
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: float = 45.0
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    llm_api_key: str = ""
+    llm_model: str = "llama-3.3-70b-versatile"
+    llm_base_url: str = "https://api.groq.com/openai/v1"
 
 
 _EPHEMERAL_FALLBACK_SECRET = secrets.token_urlsafe(48)
@@ -118,6 +124,14 @@ def load_settings() -> Settings:
         gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
         gemini_model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
         gemini_timeout_seconds=max(5.0, float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "45.0"))),
+        groq_api_key=os.environ.get("GROQ_API_KEY", "").strip(),
+        groq_model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
+        groq_base_url=os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip()
+        or "https://api.groq.com/openai/v1",
+        llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
+        llm_model=os.environ.get("LLM_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
+        llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.groq.com/openai/v1").strip()
+        or "https://api.groq.com/openai/v1",
     )
 
 

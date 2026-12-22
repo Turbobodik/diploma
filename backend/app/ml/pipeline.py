@@ -20,7 +20,13 @@ from app.db import SessionLocal
 from app.ml.chunker import split_passages
 from app.ml.claim_extractor import LocalClaimExtractor
 from app.ml.embedder import Embedder, SentenceTransformersEmbedder, StubEmbedder
-from app.ml.gemini import GeminiClaimExtractor, GeminiClient, GeminiNLIClassifier
+from app.ml.gemini import (
+    GeminiClaimExtractor,
+    GeminiClient,
+    GeminiNLIClassifier,
+    OpenAICompatClient,
+    StructuredLLMClient,
+)
 from app.ml.nli import NLIClassifier, StubNLIClassifier, TransformersNLIClassifier
 from app.models.orm import (
     AnalysisJob,
@@ -45,6 +51,32 @@ class MLComponents:
 _cache_lock = threading.Lock()
 _cached_key: tuple | None = None
 _cached_components: MLComponents | None = None
+
+
+def _build_llm_client(cfg: Settings) -> StructuredLLMClient | None:
+    if cfg.groq_api_key:
+        return OpenAICompatClient(
+            cfg.groq_api_key,
+            model=cfg.groq_model,
+            base_url=cfg.groq_base_url,
+            provider="groq",
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+    if cfg.llm_api_key:
+        return OpenAICompatClient(
+            cfg.llm_api_key,
+            model=cfg.llm_model,
+            base_url=cfg.llm_base_url,
+            provider="llm",
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+    if cfg.gemini_api_key:
+        return GeminiClient(
+            cfg.gemini_api_key,
+            model=cfg.gemini_model,
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+    return None
 
 
 def build_ml_components(cfg: Settings) -> MLComponents:
@@ -76,19 +108,15 @@ def build_ml_components(cfg: Settings) -> MLComponents:
         nli_classifier=local_nli if cfg.claim_mode == "nli" else None,
     )
 
-    if cfg.gemini_api_key:
-        gemini_client = GeminiClient(
-            cfg.gemini_api_key,
-            model=cfg.gemini_model,
-            timeout_seconds=cfg.gemini_timeout_seconds,
-        )
+    llm_client = _build_llm_client(cfg)
+    if llm_client is not None:
         extractor: LocalClaimExtractor | GeminiClaimExtractor = GeminiClaimExtractor(
-            client=gemini_client,
+            client=llm_client,
             fallback=local_extractor,
             max_claims_per_doc=cfg.max_claims_per_doc,
         )
         nli: NLIClassifier = GeminiNLIClassifier(
-            client=gemini_client,
+            client=llm_client,
             fallback=local_nli,
             min_verdict_confidence=max(0.65, cfg.nli_min_confidence),
         )
@@ -100,6 +128,15 @@ def build_ml_components(cfg: Settings) -> MLComponents:
 def get_ml_components(cfg: Settings | None = None) -> MLComponents:
     global _cached_key, _cached_components
     active = cfg or default_settings
+    active_llm_label = (
+        f"groq:{active.groq_model}"
+        if active.groq_api_key
+        else f"llm:{active.llm_model}"
+        if active.llm_api_key
+        else f"gemini:{active.gemini_model}"
+        if active.gemini_api_key
+        else "off"
+    )
     key = (
         active.ml_backend,
         active.embedding_model,
@@ -112,20 +149,19 @@ def get_ml_components(cfg: Settings | None = None) -> MLComponents:
         active.max_claims_per_doc,
         active.ml_batch_size,
         active.ml_device,
-        bool(active.gemini_api_key),
-        active.gemini_model,
+        active_llm_label,
     )
     with _cache_lock:
         if _cached_components is not None and _cached_key == key:
             return _cached_components
         t0 = time.perf_counter()
         logger.info(
-            "Loading ML components backend=%s embed=%s nli=%s claim_mode=%s gemini=%s device=%s",
+            "Loading ML components backend=%s embed=%s nli=%s claim_mode=%s llm=%s device=%s",
             active.ml_backend,
             active.embedding_model,
             active.nli_model,
             active.claim_mode,
-            active.gemini_model if active.gemini_api_key else "off",
+            active_llm_label,
             active.ml_device,
         )
         _cached_components = build_ml_components(active)

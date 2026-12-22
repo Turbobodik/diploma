@@ -146,6 +146,9 @@ def _is_candidate_sentence(sentence: str) -> bool:
         return False
     if stripped.endswith("?"):
         return False
+    # Skip mid-sentence fragments cut off by PDF page breaks (must end with a complete sentence)
+    if not re.search(r"[.!][\"'”’»)\]]*$", stripped):
+        return False
     if _CAPTION_PREFIX.match(stripped) or _CITATION_LINE.match(stripped):
         return False
     # Skip mostly uppercase headings or symbol/number tables

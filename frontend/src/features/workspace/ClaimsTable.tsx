@@ -8,6 +8,7 @@ import {
   FileSearch,
   RotateCcw,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
@@ -26,8 +27,10 @@ export interface ClaimsTableProps {
   sortDirection: SortDirection;
   includeNeutral?: boolean;
   hasActiveFilters?: boolean;
+  overridingEvidenceId?: string | null;
   onSelectClaim: (claimId: string) => void;
   onOpenContext?: (target: DocumentContextTarget) => void;
+  onOverrideLabel?: (evidenceId: string, userLabel: NliLabel | null) => void;
   onResetFilters?: () => void;
   onSort: (field: ClaimSortField) => void;
 }
@@ -92,10 +95,18 @@ function InlineQuoteText({ text, roots }: { text: string; roots: Set<string> }) 
 interface InlineEvidenceQuoteProps {
   edge: EvidenceItem;
   claimText: string;
+  overriding: boolean;
   onOpenContext?: (target: DocumentContextTarget) => void;
+  onOverrideLabel?: (evidenceId: string, userLabel: NliLabel | null) => void;
 }
 
-function InlineEvidenceQuote({ edge, claimText, onOpenContext }: InlineEvidenceQuoteProps) {
+function InlineEvidenceQuote({
+  edge,
+  claimText,
+  overriding,
+  onOpenContext,
+  onOverrideLabel,
+}: InlineEvidenceQuoteProps) {
   const analysis = useMemo(
     () => extractKeySentence(edge.passage_text, claimText, edge.effective_label),
     [edge.passage_text, claimText, edge.effective_label],
@@ -136,6 +147,21 @@ function InlineEvidenceQuote({ edge, claimText, onOpenContext }: InlineEvidenceQ
             Read
           </button>
         ) : null}
+        {onOverrideLabel && label !== 'neutral' ? (
+          <button
+            type="button"
+            className="claim-inline-action"
+            disabled={overriding}
+            title="Dismiss false positive (mark as unrelated context)"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOverrideLabel(edge.id, 'neutral');
+            }}
+          >
+            <X size={12} aria-hidden="true" />
+            Not evidence
+          </button>
+        ) : null}
       </div>
       <p className="claim-evidence-quote-body">
         “<InlineQuoteText text={analysis.keySentence} roots={analysis.matchedRoots} />”
@@ -148,16 +174,20 @@ interface ClaimCardProps {
   claim: ClaimItem;
   isSelected: boolean;
   includeNeutral: boolean;
+  overridingEvidenceId?: string | null;
   onSelectClaim: (claimId: string) => void;
   onOpenContext?: (target: DocumentContextTarget) => void;
+  onOverrideLabel?: (evidenceId: string, userLabel: NliLabel | null) => void;
 }
 
 function ClaimCard({
   claim,
   isSelected,
   includeNeutral,
+  overridingEvidenceId,
   onSelectClaim,
   onOpenContext,
+  onOverrideLabel,
 }: ClaimCardProps) {
   const [expanded, setExpanded] = useState(false);
   const counts = useMemo(() => summarizeEvidence(claim), [claim]);
@@ -243,7 +273,9 @@ function ClaimCard({
               key={edge.id}
               edge={edge}
               claimText={claim.text}
+              overriding={overridingEvidenceId === edge.id}
               onOpenContext={onOpenContext}
+              onOverrideLabel={onOverrideLabel}
             />
           ))}
           {hiddenCount > 0 ? (
@@ -282,8 +314,10 @@ export function ClaimsTable({
   sortDirection,
   includeNeutral = false,
   hasActiveFilters = false,
+  overridingEvidenceId = null,
   onSelectClaim,
   onOpenContext,
+  onOverrideLabel,
   onResetFilters,
   onSort,
 }: ClaimsTableProps) {
@@ -346,8 +380,10 @@ export function ClaimsTable({
             claim={claim}
             isSelected={claim.id === selectedClaimId}
             includeNeutral={includeNeutral}
+            overridingEvidenceId={overridingEvidenceId}
             onSelectClaim={onSelectClaim}
             onOpenContext={onOpenContext}
+            onOverrideLabel={onOverrideLabel}
           />
         ))}
       </div>

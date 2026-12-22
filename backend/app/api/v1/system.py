@@ -18,8 +18,18 @@ router = APIRouter(tags=["system"])
     },
 )
 def health() -> HealthOut:
-    active_backend = f"{settings.ml_backend}+gemini" if settings.gemini_api_key else settings.ml_backend
-    active_nli = f"gemini:{settings.gemini_model}" if settings.gemini_api_key else settings.nli_model
+    if settings.groq_api_key:
+        active_backend = f"{settings.ml_backend}+groq"
+        active_nli = f"groq:{settings.groq_model}"
+    elif settings.llm_api_key:
+        active_backend = f"{settings.ml_backend}+llm"
+        active_nli = f"llm:{settings.llm_model}"
+    elif settings.gemini_api_key:
+        active_backend = f"{settings.ml_backend}+gemini"
+        active_nli = f"gemini:{settings.gemini_model}"
+    else:
+        active_backend = settings.ml_backend
+        active_nli = settings.nli_model
     return HealthOut(
         status="ok",
         version="1.0.0",

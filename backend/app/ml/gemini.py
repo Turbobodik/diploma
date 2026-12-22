@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -15,9 +15,10 @@ from app.ml.embedder import tokenize_multilingual
 from app.ml.nli import NLIClassifier
 from app.ml.types import ExtractedClaim, NliLabel, NLIResult
 
-logger = logging.getLogger("factmap.gemini")
+logger = logging.getLogger("factmap.llm")
 
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+_GROQ_API_BASE = "https://api.groq.com/openai/v1"
 _WHITESPACE_RE = re.compile(r"\s+")
 
 _CLAIM_RESPONSE_SCHEMA: dict[str, Any] = {
@@ -59,6 +60,20 @@ _NLI_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+class StructuredLLMClient(Protocol):
+    provider: str
+    model: str
+
+    def generate_json(
+        self,
+        *,
+        system_instruction: str,
+        user_prompt: str,
+        response_schema: dict[str, Any],
+        temperature: float = 0.1,
+    ) -> dict[str, Any]: ...
+
+
 def _strip_json_fences(raw: str) -> str:
     text = raw.strip()
     if text.startswith("```"):
@@ -73,6 +88,8 @@ class GeminiClient:
     Uses `x-goog-api-key` header so credentials never appear in URLs or access logs,
     and retries transient 429/503 responses gracefully for Free Tier usage.
     """
+
+    provider = "gemini"
 
     def __init__(
         self,
@@ -121,7 +138,7 @@ class GeminiClient:
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                     delay = 1.5 * (2**attempt)
                     logger.warning(
-                        "gemini_retryable_status status=%d model=%s attempt=%d delay=%.1fs",
+                        "llm_retryable_status provider=gemini status=%d model=%s attempt=%d delay=%.1fs",
                         resp.status_code,
                         self.model,
                         attempt + 1,
@@ -154,6 +171,91 @@ class GeminiClient:
         raise RuntimeError(f"Gemini API request failed ({self.model}): {last_exc}") from last_exc
 
 
+class OpenAICompatClient:
+    """Minimal REST client for OpenAI-compatible JSON APIs (Groq Free Tier, OpenRouter, etc.)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "llama-3.3-70b-versatile",
+        base_url: str = _GROQ_API_BASE,
+        provider: str = "groq",
+        timeout_seconds: float = 45.0,
+        max_retries: int = 2,
+    ) -> None:
+        self.api_key = api_key.strip()
+        self.model = model.strip() or "llama-3.3-70b-versatile"
+        self.base_url = base_url.rstrip("/")
+        self.provider = provider.strip() or "groq"
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+
+    def generate_json(
+        self,
+        *,
+        system_instruction: str,
+        user_prompt: str,
+        response_schema: dict[str, Any],  # noqa: ARG002 - schema described in system prompt for broad provider support
+        temperature: float = 0.1,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}/chat/completions"
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+        }
+
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with httpx.Client(timeout=self.timeout_seconds) as client:
+                    resp = client.post(url, headers=headers, json=payload)
+
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    delay = 2.0 * (2**attempt)
+                    logger.warning(
+                        "llm_retryable_status provider=%s status=%d model=%s attempt=%d delay=%.1fs",
+                        self.provider,
+                        resp.status_code,
+                        self.model,
+                        attempt + 1,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+
+                resp.raise_for_status()
+                body = resp.json()
+                choices = body.get("choices") or []
+                if not choices:
+                    raise ValueError(f"{self.provider} response contained no choices")
+                content = str((choices[0].get("message") or {}).get("content", ""))
+                raw_json = _strip_json_fences(content)
+                if not raw_json:
+                    raise ValueError(f"{self.provider} response contained empty content")
+                parsed = json.loads(raw_json)
+                if not isinstance(parsed, dict):
+                    raise ValueError(f"{self.provider} JSON payload is not an object")
+                return parsed
+            except (httpx.HTTPError, ValueError, json.JSONDecodeError) as exc:
+                last_exc = exc
+                if attempt < self.max_retries and isinstance(exc, httpx.TimeoutException):
+                    time.sleep(2.0 * (2**attempt))
+                    continue
+                break
+
+        raise RuntimeError(f"{self.provider} API request failed ({self.model}): {last_exc}") from last_exc
+
+
 def _locate_quote_span(
     extracted_text: str,
     quote: str,
@@ -171,7 +273,6 @@ def _locate_quote_span(
         if lower_idx != -1:
             return lower_idx, lower_idx + len(cleaned_quote)
 
-        # Normalized whitespace snippet search using a 40-char anchor
         norm_quote = _WHITESPACE_RE.sub(" ", cleaned_quote)
         if len(norm_quote) >= 24:
             anchor = norm_quote[:36].lower()
@@ -180,7 +281,6 @@ def _locate_quote_span(
                 end_idx = min(len(extracted_text), anchor_idx + len(norm_quote))
                 return anchor_idx, end_idx
 
-    # Fall back to the best matching sentence span by lexical containment
     if sentence_spans:
         target_tokens = set(tokenize_multilingual(cleaned_quote or claim_text))
         if not target_tokens:
@@ -199,18 +299,19 @@ def _locate_quote_span(
 
 
 class GeminiClaimExtractor:
-    """Distills concise, atomic scientific claims with Gemini while grounding exact PDF spans.
+    """Distills concise, atomic scientific claims with an LLM while grounding exact PDF spans.
 
+    Works with any `StructuredLLMClient` (Groq Free Tier, OpenRouter, or Gemini).
     Automatically falls back to `LocalClaimExtractor` if the API call fails or returns empty.
     """
 
     def __init__(
         self,
         *,
-        client: GeminiClient,
+        client: StructuredLLMClient,
         fallback: LocalClaimExtractor,
         max_claims_per_doc: int = 10,
-        max_input_chars: int = 28000,
+        max_input_chars: int = 24000,
     ) -> None:
         self.client = client
         self.fallback = fallback
@@ -219,7 +320,8 @@ class GeminiClaimExtractor:
 
     @property
     def name(self) -> str:
-        return f"gemini-claim-v1:{self.client.model}"[:200]
+        provider = getattr(self.client, "provider", "gemini")
+        return f"{provider}-claim-v1:{self.client.model}"[:200]
 
     def extract(self, extracted_text: str, *, is_pdf: bool = False) -> list[ExtractedClaim]:
         cutoff = _references_cutoff(extracted_text)
@@ -239,12 +341,14 @@ class GeminiClaimExtractor:
             "Extract the most important, verifiable, atomic factual claims or empirical findings from the paper.\n"
             "Rules:\n"
             "- Write each `claim` in the SAME language as the paper (Russian for Russian papers, English for English papers).\n"
-            "- Make each `claim` concise, clear, and self-contained (one crisp sentence, 8-24 words).\n"
+            "- Make each `claim` concise, clear, complete, and self-contained (one crisp grammatical sentence, 8-22 words).\n"
+            "- Never output truncated sentences or mid-phrase fragments.\n"
             "- Remove filler openers like 'Thus,', 'In conclusion,', 'Таким образом,', 'В данной статье...'.\n"
-            "- Do NOT duplicate the same idea across abstract, body, and conclusion — merge repeats into one crisp claim.\n"
+            "- Do NOT duplicate the same idea across abstract, body, and conclusion — merge repeats into ONE crisp claim.\n"
             "- Exclude bibliography, author bios, table/figure captions, study logistics, and vague truisms.\n"
             "- For `source_quote`, copy a short exact verbatim sentence or phrase from the paper that supports the claim.\n"
-            "- Set `confidence` between 0.65 and 0.99 reflecting how central and concrete the claim is."
+            "- Set `confidence` between 0.65 and 0.99.\n"
+            '- Return ONLY valid JSON matching: {"claims": [{"claim": "...", "source_quote": "...", "confidence": 0.9}]}'
         )
         user_prompt = (
             f"Extract between 3 and {self.max_claims_per_doc} distinct, concise key claims from this paper:\n\n"
@@ -260,7 +364,7 @@ class GeminiClaimExtractor:
             )
             raw_claims = data.get("claims") or []
         except Exception as exc:
-            logger.warning("gemini_claim_extraction_failed falling back to local extractor: %s", exc)
+            logger.warning("llm_claim_extraction_failed falling back to local extractor: %s", exc)
             return self.fallback.extract(extracted_text, is_pdf=is_pdf)
 
         results: list[ExtractedClaim] = []
@@ -300,7 +404,7 @@ class GeminiClaimExtractor:
                 break
 
         if not results:
-            logger.warning("gemini_claim_extraction_empty falling back to local extractor")
+            logger.warning("llm_claim_extraction_empty falling back to local extractor")
             return self.fallback.extract(extracted_text, is_pdf=is_pdf)
 
         results.sort(key=lambda c: c.char_start)
@@ -308,12 +412,12 @@ class GeminiClaimExtractor:
 
 
 class GeminiNLIClassifier:
-    """Batched 3-way NLI verifier backed by Google AI Studio (Gemini) with local fallback."""
+    """Batched 3-way NLI verifier backed by a structured LLM (Groq / OpenRouter / Gemini) with local fallback."""
 
     def __init__(
         self,
         *,
-        client: GeminiClient,
+        client: StructuredLLMClient,
         fallback: NLIClassifier,
         batch_size: int = 12,
         min_verdict_confidence: float = 0.65,
@@ -322,7 +426,8 @@ class GeminiNLIClassifier:
         self.fallback = fallback
         self.batch_size = max(1, min(20, batch_size))
         self.min_verdict_confidence = min_verdict_confidence
-        self.model_name = f"gemini-nli-v1:{client.model}"[:200]
+        provider = getattr(client, "provider", "gemini")
+        self.model_name = f"{provider}-nli-v1:{client.model}"[:200]
 
     def _classify_chunk(self, pairs: list[tuple[str, str]]) -> list[NLIResult]:
         items_payload = [
@@ -336,11 +441,14 @@ class GeminiNLIClassifier:
         system_instruction = (
             "You are a strict scientific Natural Language Inference (NLI) fact-verification judge.\n"
             "For each item with a `claim` and an evidence `passage`, output one label:\n"
-            "- `entailment`: the passage clearly supports, confirms, or provides direct evidence for the claim.\n"
-            "- `contradiction`: the passage clearly refutes, disagrees with, or reports an opposite finding to the claim.\n"
-            "- `neutral`: the passage only discusses a related topic, lacks enough detail, or neither confirms nor refutes the claim.\n"
-            "Be conservative: do NOT mark `entailment` or `contradiction` merely because of shared keywords. "
-            "Return a verdict for every `id` with `confidence` in [0.0, 1.0]."
+            "- `entailment`: the passage DIRECTLY supports, confirms, or provides evidence for the EXACT specific assertion in `claim`.\n"
+            "- `contradiction`: the passage DIRECTLY refutes, denies, or reports the opposite effect of the EXACT specific assertion in `claim`.\n"
+            "- `neutral`: the passage merely discusses the same broad topic, makes a DIFFERENT/adjacent argument, or lacks direct proof.\n"
+            "CRITICAL RULE: Shared topic or shared keywords (e.g. both texts mention AI risks or cognition) is NOT `entailment`! "
+            "For example, if `claim` says 'Easy AI answers lower perceived task difficulty' and `passage` says "
+            "'Delegating tasks to AI reduces critical thinking', those are DIFFERENT claims on a similar topic -> label MUST be `neutral`.\n"
+            "When in doubt, ALWAYS choose `neutral`.\n"
+            '- Return ONLY valid JSON matching: {"verdicts": [{"id": 0, "label": "entailment"|"contradiction"|"neutral", "confidence": 0.85}]}'
         )
         user_prompt = "Classify each (claim, passage) pair:\n" + json.dumps(items_payload, ensure_ascii=False)
 
@@ -394,6 +502,6 @@ class GeminiNLIClassifier:
             try:
                 out.extend(self._classify_chunk(chunk))
             except Exception as exc:
-                logger.warning("gemini_nli_batch_failed falling back to local NLI: %s", exc)
+                logger.warning("llm_nli_batch_failed falling back to local NLI: %s", exc)
                 out.extend(self.fallback.predict_batch(chunk))
         return out
