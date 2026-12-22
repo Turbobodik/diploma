@@ -243,9 +243,9 @@ if [[ "${ML_MODE}" == "transformers" ]]; then
   if [[ "${LOCAL_LLM_ENABLED}" == "true" ]]; then
     INSTALL_LOCAL_LLM="true"
     API_CPU="4"
-    API_MEMORY="4Gi"
+    API_MEMORY="6Gi"
     API_TIMEOUT="600"
-    LOCAL_LLM_VARS="@LOCAL_LLM_MODEL_PATH=/app/.cache/gguf/${LOCAL_LLM_FILENAME}@LOCAL_LLM_N_CTX=2048@LOCAL_LLM_THREADS=${API_CPU}"
+    LOCAL_LLM_VARS="@LOCAL_LLM_MODEL_PATH=/app/.cache/gguf/${LOCAL_LLM_FILENAME}@LOCAL_LLM_N_CTX=1024@LOCAL_LLM_THREADS=${API_CPU}"
   else
     INSTALL_LOCAL_LLM="false"
     API_CPU="2"
