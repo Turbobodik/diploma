@@ -20,6 +20,7 @@ from app.db import SessionLocal
 from app.ml.chunker import split_passages
 from app.ml.claim_extractor import LocalClaimExtractor
 from app.ml.embedder import Embedder, SentenceTransformersEmbedder, StubEmbedder
+from app.ml.gemini import GeminiClaimExtractor, GeminiClient, GeminiNLIClassifier
 from app.ml.nli import NLIClassifier, StubNLIClassifier, TransformersNLIClassifier
 from app.models.orm import (
     AnalysisJob,
@@ -38,7 +39,7 @@ logger = logging.getLogger("factmap.pipeline")
 class MLComponents:
     embedder: Embedder
     nli: NLIClassifier
-    claim_extractor: LocalClaimExtractor
+    claim_extractor: LocalClaimExtractor | GeminiClaimExtractor
 
 
 _cache_lock = threading.Lock()
@@ -49,31 +50,51 @@ _cached_components: MLComponents | None = None
 def build_ml_components(cfg: Settings) -> MLComponents:
     if cfg.ml_backend == "stub":
         embedder: Embedder = StubEmbedder()
-        nli: NLIClassifier = StubNLIClassifier()
+        local_nli: NLIClassifier = StubNLIClassifier()
     elif cfg.ml_backend == "transformers":
         embedder = SentenceTransformersEmbedder(
             cfg.embedding_model,
             device=cfg.ml_device,
             batch_size=cfg.ml_batch_size,
         )
-        nli = TransformersNLIClassifier(
+        local_nli = TransformersNLIClassifier(
             cfg.nli_model,
             device=cfg.ml_device,
             batch_size=cfg.ml_batch_size,
             max_length=cfg.nli_max_length,
             class_weights=cfg.nli_class_weights,
+            min_verdict_confidence=cfg.nli_min_confidence,
         )
     else:
         raise ValueError(f"Unsupported ML_BACKEND={cfg.ml_backend!r} (expected 'transformers' or 'stub')")
 
-    extractor = LocalClaimExtractor(
+    local_extractor = LocalClaimExtractor(
         mode=cfg.claim_mode,
         threshold=cfg.claim_threshold,
         max_claims_per_doc=cfg.max_claims_per_doc,
         embedder=embedder,
-        nli_classifier=nli if cfg.claim_mode == "nli" else None,
+        nli_classifier=local_nli if cfg.claim_mode == "nli" else None,
     )
-    return MLComponents(embedder=embedder, nli=nli, claim_extractor=extractor)
+
+    if cfg.gemini_api_key:
+        gemini_client = GeminiClient(
+            cfg.gemini_api_key,
+            model=cfg.gemini_model,
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+        extractor: LocalClaimExtractor | GeminiClaimExtractor = GeminiClaimExtractor(
+            client=gemini_client,
+            fallback=local_extractor,
+            max_claims_per_doc=cfg.max_claims_per_doc,
+        )
+        nli: NLIClassifier = GeminiNLIClassifier(
+            client=gemini_client,
+            fallback=local_nli,
+            min_verdict_confidence=max(0.65, cfg.nli_min_confidence),
+        )
+        return MLComponents(embedder=embedder, nli=nli, claim_extractor=extractor)
+
+    return MLComponents(embedder=embedder, nli=local_nli, claim_extractor=local_extractor)
 
 
 def get_ml_components(cfg: Settings | None = None) -> MLComponents:
@@ -84,23 +105,27 @@ def get_ml_components(cfg: Settings | None = None) -> MLComponents:
         active.embedding_model,
         active.nli_model,
         active.nli_class_weights,
+        active.nli_min_confidence,
         active.nli_max_length,
         active.claim_mode,
         active.claim_threshold,
         active.max_claims_per_doc,
         active.ml_batch_size,
         active.ml_device,
+        bool(active.gemini_api_key),
+        active.gemini_model,
     )
     with _cache_lock:
         if _cached_components is not None and _cached_key == key:
             return _cached_components
         t0 = time.perf_counter()
         logger.info(
-            "Loading ML components backend=%s embed=%s nli=%s claim_mode=%s device=%s",
+            "Loading ML components backend=%s embed=%s nli=%s claim_mode=%s gemini=%s device=%s",
             active.ml_backend,
             active.embedding_model,
             active.nli_model,
             active.claim_mode,
+            active.gemini_model if active.gemini_api_key else "off",
             active.ml_device,
         )
         _cached_components = build_ml_components(active)
@@ -281,11 +306,16 @@ def run_project_pipeline(
                 sim_matrix = np.matmul(claim_vecs, passage_vecs.T)
                 _update_job(job_ids[active_stage], progress_pct=55, session_factory=session_factory)
 
+                multi_doc_corpus = len(docs) >= 2
                 for ci, claim in enumerate(doc_claims):
                     scores_row = sim_matrix[ci]
                     ranked: list[tuple[float, dict]] = []
                     for pi, passage in enumerate(doc_passages):
                         same_doc = passage["document_id"] == claim["document_id"]
+                        # When comparing multiple papers, never let a paper self-confirm its own
+                        # abstract against its own conclusion; keep intra-doc lookup only for single-paper projects.
+                        if multi_doc_corpus and same_doc:
+                            continue
                         overlaps = not (
                             passage["char_end"] <= claim["char_start"]
                             or passage["char_start"] >= claim["char_end"]

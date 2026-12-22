@@ -626,7 +626,9 @@ export default function WorkspacePage() {
               aria-label="Filter claims by verdict"
               id="claims-label-filter"
             >
-              {VERDICT_PILLS.map((pill) => {
+              {VERDICT_PILLS.filter(
+                (pill) => pill.value !== 'neutral' || filters.includeNeutral || filters.label === 'neutral',
+              ).map((pill) => {
                 const isActive = filters.label === pill.value;
                 const count = verdictCounts[pill.value];
                 return (
@@ -660,21 +662,24 @@ export default function WorkspacePage() {
                   type="button"
                   role="tab"
                   className="tab-btn"
-                  aria-selected={viewMode === 'map'}
-                  onClick={() => setViewMode('map')}
-                  id="workspace-tab-map"
+                  aria-selected={viewMode === 'table'}
+                  onClick={() => {
+                    setViewMode('table');
+                    setInspectorOpen(false);
+                  }}
+                  id="workspace-tab-table"
                 >
-                  Interactive Map
+                  Claims &amp; Evidence ({sortedClaims.length})
                 </button>
                 <button
                   type="button"
                   role="tab"
                   className="tab-btn"
-                  aria-selected={viewMode === 'table'}
-                  onClick={() => setViewMode('table')}
-                  id="workspace-tab-table"
+                  aria-selected={viewMode === 'map'}
+                  onClick={() => setViewMode('map')}
+                  id="workspace-tab-map"
                 >
-                  Claims Table ({sortedClaims.length})
+                  Interactive Map
                 </button>
               </div>
 
@@ -708,7 +713,7 @@ export default function WorkspacePage() {
                   checked={filters.includeNeutral}
                   onChange={(event) => dispatch(setIncludeNeutral(event.target.checked))}
                 />
-                <span>Show neutral context edges</span>
+                <span>Show neutral context</span>
               </label>
 
               {hasActiveFilters ? (
@@ -751,6 +756,7 @@ export default function WorkspacePage() {
                   selectedClaimId={selectedClaimId}
                   sortField={filters.sortField}
                   sortDirection={filters.sortDirection}
+                  includeNeutral={filters.includeNeutral}
                   hasActiveFilters={hasActiveFilters}
                   onSelectClaim={(claimId) => {
                     setSelectedPassageId(null);
@@ -764,7 +770,7 @@ export default function WorkspacePage() {
               )}
             </div>
 
-            {selectedClaim && !inspectorOpen ? (
+            {selectedClaim && !inspectorOpen && viewMode === 'map' ? (
               <Button
                 variant="primary"
                 size="sm"

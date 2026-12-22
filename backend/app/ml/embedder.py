@@ -125,14 +125,19 @@ class SentenceTransformersEmbedder:
             probe = self._model.encode(["probe"], normalize_embeddings=True)
             dim = int(probe.shape[-1])
         self.dimensions = int(dim)
-        # BGE retrieval models benefit from a short query instruction prefix
-        self._query_prefix = (
-            "Represent this sentence for searching relevant passages: "
-            if "bge-" in model_name.lower()
-            else ""
-        )
+        lower_name = model_name.lower()
+        if "e5-" in lower_name or "/e5" in lower_name:
+            self._query_prefix = "query: "
+            self._passage_prefix = "passage: "
+        elif "bge-" in lower_name:
+            # BGE retrieval models benefit from a short query instruction prefix
+            self._query_prefix = "Represent this sentence for searching relevant passages: "
+            self._passage_prefix = ""
+        else:
+            self._query_prefix = ""
+            self._passage_prefix = ""
 
-    def encode_passages(self, texts: list[str]) -> np.ndarray:
+    def _encode_raw(self, texts: list[str]) -> np.ndarray:
         if not texts:
             return np.zeros((0, self.dimensions), dtype=np.float32)
         with self._lock:
@@ -145,11 +150,17 @@ class SentenceTransformersEmbedder:
             )
         return np.asarray(arr, dtype=np.float32)
 
+    def encode_passages(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dimensions), dtype=np.float32)
+        prefixed = [self._passage_prefix + t for t in texts] if self._passage_prefix else texts
+        return self._encode_raw(prefixed)
+
     def encode_queries(self, texts: list[str]) -> np.ndarray:
         if not texts:
             return np.zeros((0, self.dimensions), dtype=np.float32)
         prefixed = [self._query_prefix + t for t in texts] if self._query_prefix else texts
-        return self.encode_passages(prefixed)
+        return self._encode_raw(prefixed)
 
 
 def _resolve_device(device: str) -> str:

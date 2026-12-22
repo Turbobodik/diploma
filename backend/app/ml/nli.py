@@ -58,11 +58,14 @@ class NLIClassifier(Protocol):
 def apply_class_weights(
     raw_probs: dict[NliLabel, float],
     class_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    min_verdict_confidence: float = 0.0,
 ) -> tuple[NliLabel, float, dict[NliLabel, float]]:
     """Apply post-hoc prior weights `(w_entailment, w_contradiction, w_neutral)` and renormalize.
 
     Adjusting class priors calibrated on an in-domain training split corrects MNLI
     over-prediction of `neutral` on hedged scientific prose at zero runtime latency cost.
+    When `min_verdict_confidence > 0`, uncertain `entailment` / `contradiction` winners
+    below the floor are downgraded to `neutral` to prevent false positive verdicts.
     """
     w_e, w_c, w_n = class_weights
     weighted: dict[NliLabel, float] = {
@@ -76,6 +79,8 @@ def apply_class_weights(
     else:
         adjusted = {lbl: val / total for lbl, val in weighted.items()}
     best_label: NliLabel = max(adjusted, key=lambda lbl: adjusted[lbl])
+    if best_label != "neutral" and min_verdict_confidence > 0.0 and adjusted[best_label] < min_verdict_confidence:
+        best_label = "neutral"
     best_score = round(max(0.0, min(1.0, adjusted[best_label])), 3)
     return best_label, best_score, adjusted
 
@@ -153,6 +158,7 @@ class TransformersNLIClassifier:
         batch_size: int = 16,
         max_length: int = 320,
         class_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        min_verdict_confidence: float = 0.0,
     ) -> None:
         import os
 
@@ -167,6 +173,7 @@ class TransformersNLIClassifier:
         self.batch_size = batch_size
         self.max_length = max_length
         self.class_weights = class_weights
+        self.min_verdict_confidence = min_verdict_confidence
         self._lock = threading.Lock()
         self._torch = torch
 
@@ -224,7 +231,11 @@ class TransformersNLIClassifier:
         raw_list = self.predict_raw_probs(pairs)
         results: list[NLIResult] = []
         for raw_probs in raw_list:
-            best_label, best_score, adjusted = apply_class_weights(raw_probs, self.class_weights)
+            best_label, best_score, adjusted = apply_class_weights(
+                raw_probs,
+                self.class_weights,
+                min_verdict_confidence=self.min_verdict_confidence,
+            )
             results.append(
                 NLIResult(
                     label=best_label,

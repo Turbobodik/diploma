@@ -31,11 +31,18 @@ SA_NAME="${SA_NAME:-factmap-api-sa}"
 
 # ML configuration: "transformers" (real multilingual models) or "stub" (fast lightweight test)
 ML_MODE="${ML_MODE:-transformers}"
-EMBEDDING_MODEL="${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}"
+EMBEDDING_MODEL="${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}"
 NLI_MODEL="${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}"
-NLI_CLASS_WEIGHTS="${NLI_CLASS_WEIGHTS:-1.5,1.2,1.0}"
-MIN_RETRIEVAL_SCORE="${MIN_RETRIEVAL_SCORE:-0.25}"
+NLI_CLASS_WEIGHTS="${NLI_CLASS_WEIGHTS:-1.0,1.0,1.0}"
+NLI_MIN_CONFIDENCE="${NLI_MIN_CONFIDENCE:-0.65}"
+MIN_RETRIEVAL_SCORE="${MIN_RETRIEVAL_SCORE:-0.78}"
+MAX_CLAIMS_PER_DOC="${MAX_CLAIMS_PER_DOC:-12}"
+PASSAGE_TARGET_CHARS="${PASSAGE_TARGET_CHARS:-420}"
+TOP_K="${TOP_K:-3}"
 ML_BATCH_SIZE="${ML_BATCH_SIZE:-6}"
+# Optional Google AI Studio (Gemini Free Tier) for concise claim distillation & NLI verification
+GEMINI_API_KEY="${GEMINI_API_KEY:-}"
+GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
 
 if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
   echo "ERROR: PROJECT_ID is not set. Run:" >&2
@@ -171,6 +178,22 @@ else
   echo "    Secret 'factmap-database-url' already exists (preserving existing version)."
 fi
 
+API_SECRETS="DATABASE_URL=factmap-database-url:latest,JWT_SECRET=factmap-jwt-secret:latest"
+if [[ -n "${GEMINI_API_KEY}" ]]; then
+  if ! gcloud secrets describe factmap-gemini-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud secrets create factmap-gemini-api-key \
+      --replication-policy="automatic" \
+      --project="${PROJECT_ID}"
+  fi
+  printf '%s' "${GEMINI_API_KEY}" | \
+    gcloud secrets versions add factmap-gemini-api-key --data-file=- --project="${PROJECT_ID}" >/dev/null
+  API_SECRETS="${API_SECRETS},GEMINI_API_KEY=factmap-gemini-api-key:latest"
+  echo "    Stored secret: factmap-gemini-api-key (Google AI Studio)"
+elif gcloud secrets describe factmap-gemini-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  API_SECRETS="${API_SECRETS},GEMINI_API_KEY=factmap-gemini-api-key:latest"
+  echo "    Secret 'factmap-gemini-api-key' already exists (attaching to Cloud Run)."
+fi
+
 echo "==> Step 5/8: Ensuring Artifact Registry repo '${AR_REPO}' + keep-latest-2 cleanup policy"
 if ! gcloud artifacts repositories describe "${AR_REPO}" \
   --location="${REGION}" \
@@ -241,8 +264,8 @@ gcloud run deploy "${API_SERVICE}" \
   --platform="managed" \
   --service-account="${SA_EMAIL}" \
   --add-cloudsql-instances="${SQL_CONN_NAME}" \
-  --set-secrets="DATABASE_URL=factmap-database-url:latest,JWT_SECRET=factmap-jwt-secret:latest" \
-  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@ML_BATCH_SIZE=${ML_BATCH_SIZE}@OMP_NUM_THREADS=${API_CPU}@MKL_NUM_THREADS=${API_CPU}@OPENBLAS_NUM_THREADS=${API_CPU}@TOKENIZERS_PARALLELISM=false@ML_PREWARM=true${HF_OFFLINE_VARS}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
+  --set-secrets="${API_SECRETS}" \
+  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@NLI_MIN_CONFIDENCE=${NLI_MIN_CONFIDENCE}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@MAX_CLAIMS_PER_DOC=${MAX_CLAIMS_PER_DOC}@PASSAGE_TARGET_CHARS=${PASSAGE_TARGET_CHARS}@TOP_K=${TOP_K}@GEMINI_MODEL=${GEMINI_MODEL}@ML_BATCH_SIZE=${ML_BATCH_SIZE}@OMP_NUM_THREADS=${API_CPU}@MKL_NUM_THREADS=${API_CPU}@OPENBLAS_NUM_THREADS=${API_CPU}@TOKENIZERS_PARALLELISM=false@ML_PREWARM=true${HF_OFFLINE_VARS}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
   --port="8000" \
   --cpu="${API_CPU}" \
   --memory="${API_MEMORY}" \

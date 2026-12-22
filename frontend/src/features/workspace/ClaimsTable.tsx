@@ -1,10 +1,22 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, BookOpen, FileSearch, RotateCcw } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  FileSearch,
+  RotateCcw,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { EmptyState } from '../../components/common/EmptyState';
-import type { ClaimItem } from '../../models/api';
+import type { ClaimItem, EvidenceItem, NliLabel } from '../../models/api';
 import type { ClaimSortField, SortDirection } from '../../models/ui';
+import { extractKeySentence, labelRank, tokenizeForHighlight } from '../../utils/evidenceHighlight';
 import type { DocumentContextTarget } from './DocumentContextModal';
 
 export interface ClaimsTableProps {
@@ -12,6 +24,7 @@ export interface ClaimsTableProps {
   selectedClaimId: string | null;
   sortField: ClaimSortField;
   sortDirection: SortDirection;
+  includeNeutral?: boolean;
   hasActiveFilters?: boolean;
   onSelectClaim: (claimId: string) => void;
   onOpenContext?: (target: DocumentContextTarget) => void;
@@ -20,12 +33,31 @@ export interface ClaimsTableProps {
 }
 
 function SortIcon({ active, direction }: { active: boolean; direction: SortDirection }) {
-  if (!active) return <ArrowUpDown size={14} aria-hidden="true" />;
+  if (!active) return <ArrowUpDown size={13} aria-hidden="true" />;
   return direction === 'asc' ? (
-    <ArrowUp size={14} aria-hidden="true" />
+    <ArrowUp size={13} aria-hidden="true" />
   ) : (
-    <ArrowDown size={14} aria-hidden="true" />
+    <ArrowDown size={13} aria-hidden="true" />
   );
+}
+
+/** Shorten noisy academic filenames (e.g. CyberLeninka slugs) while keeping full name in tooltip. */
+function formatSourceLabel(filename: string, maxLength = 42): string {
+  const withoutExt = filename.replace(/\.(pdf|txt)$/i, '');
+  // Strip random CyberLeninka-style trailing hash segment like "-5drqceodwsgi"
+  const withoutSlugHash = withoutExt.replace(/-[a-z0-9]{8,}$/i, '');
+  const readable = withoutSlugHash.includes('-') && !withoutSlugHash.includes(' ')
+    ? withoutSlugHash.replace(/[-_]+/g, ' ').trim()
+    : withoutSlugHash.trim();
+  const base = readable || filename;
+  if (base.length <= maxLength) return base;
+  return `${base.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function humanVerdictLabel(label: NliLabel): string {
+  if (label === 'entailment') return 'Supports';
+  if (label === 'contradiction') return 'Refutes';
+  return 'Context';
 }
 
 function summarizeEvidence(claim: ClaimItem) {
@@ -40,11 +72,215 @@ function summarizeEvidence(claim: ClaimItem) {
   return { entailment, contradiction, neutral };
 }
 
+function InlineQuoteText({ text, roots }: { text: string; roots: Set<string> }) {
+  const segments = tokenizeForHighlight(text, roots);
+  return (
+    <>
+      {segments.map((seg, idx) =>
+        seg.highlight ? (
+          <mark key={idx} className="evidence-keyword">
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={idx}>{seg.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+interface InlineEvidenceQuoteProps {
+  edge: EvidenceItem;
+  claimText: string;
+  onOpenContext?: (target: DocumentContextTarget) => void;
+}
+
+function InlineEvidenceQuote({ edge, claimText, onOpenContext }: InlineEvidenceQuoteProps) {
+  const analysis = useMemo(
+    () => extractKeySentence(edge.passage_text, claimText, edge.effective_label),
+    [edge.passage_text, claimText, edge.effective_label],
+  );
+  const label = edge.effective_label;
+
+  return (
+    <div className={`claim-evidence-quote is-${label}`}>
+      <div className="claim-evidence-quote-head">
+        <Badge variant={label}>{humanVerdictLabel(label)}</Badge>
+        {edge.model_label !== 'neutral' ? (
+          <span className="mono text-muted claim-evidence-score">
+            {Math.round(edge.model_score * 100)}%
+          </span>
+        ) : null}
+        {edge.user_label !== null ? <Badge variant="warning">Overridden</Badge> : null}
+        <span className="claim-evidence-source text-muted" title={edge.document_name}>
+          {formatSourceLabel(edge.document_name, 38)}
+          {edge.page_no ? ` · p.${edge.page_no}` : ''}
+        </span>
+        {onOpenContext ? (
+          <button
+            type="button"
+            className="claim-inline-action"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenContext({
+                documentId: edge.document_id,
+                documentName: edge.document_name,
+                charStart: edge.char_start,
+                charEnd: edge.char_end,
+                pageNo: edge.page_no,
+                heading: 'Evidence Passage Context',
+              });
+            }}
+          >
+            <BookOpen size={12} aria-hidden="true" />
+            Read
+          </button>
+        ) : null}
+      </div>
+      <p className="claim-evidence-quote-body">
+        “<InlineQuoteText text={analysis.keySentence} roots={analysis.matchedRoots} />”
+      </p>
+    </div>
+  );
+}
+
+interface ClaimCardProps {
+  claim: ClaimItem;
+  isSelected: boolean;
+  includeNeutral: boolean;
+  onSelectClaim: (claimId: string) => void;
+  onOpenContext?: (target: DocumentContextTarget) => void;
+}
+
+function ClaimCard({
+  claim,
+  isSelected,
+  includeNeutral,
+  onSelectClaim,
+  onOpenContext,
+}: ClaimCardProps) {
+  const [expanded, setExpanded] = useState(false);
+  const counts = useMemo(() => summarizeEvidence(claim), [claim]);
+
+  const visibleEvidence = useMemo(() => {
+    const filtered = includeNeutral
+      ? claim.evidence
+      : claim.evidence.filter((edge) => edge.effective_label !== 'neutral');
+    return [...filtered].sort((a, b) => {
+      const rankDiff = labelRank(a.effective_label) - labelRank(b.effective_label);
+      if (rankDiff !== 0) return rankDiff;
+      return b.model_score - a.model_score;
+    });
+  }, [claim.evidence, includeNeutral]);
+
+  const displayedEvidence = expanded ? visibleEvidence : visibleEvidence.slice(0, 2);
+  const hiddenCount = Math.max(0, visibleEvidence.length - displayedEvidence.length);
+
+  return (
+    <article className={`claim-card${isSelected ? ' is-selected' : ''}`}>
+      <header className="claim-card-header">
+        <div className="cluster">
+          {counts.entailment > 0 ? (
+            <Badge variant="entailment">
+              {counts.entailment} {counts.entailment === 1 ? 'support' : 'supports'}
+            </Badge>
+          ) : null}
+          {counts.contradiction > 0 ? (
+            <Badge variant="contradiction">
+              {counts.contradiction} {counts.contradiction === 1 ? 'refute' : 'refutes'}
+            </Badge>
+          ) : null}
+          {counts.entailment === 0 && counts.contradiction === 0 ? (
+            <Badge variant="neutral">No verdict</Badge>
+          ) : null}
+          {includeNeutral && counts.neutral > 0 ? (
+            <Badge variant="neutral">{counts.neutral} context</Badge>
+          ) : null}
+        </div>
+
+        <div className="claim-card-meta">
+          <span className="claim-source-tag" title={claim.source_name}>
+            {formatSourceLabel(claim.source_name, 36)}
+            {claim.page_no ? ` · p.${claim.page_no}` : ''}
+          </span>
+          {onOpenContext ? (
+            <button
+              type="button"
+              className="claim-inline-action"
+              onClick={() =>
+                onOpenContext({
+                  documentId: claim.source_document_id,
+                  documentName: claim.source_name,
+                  charStart: claim.char_start,
+                  charEnd: claim.char_end,
+                  pageNo: claim.page_no,
+                  heading: 'Claim Source Context',
+                })
+              }
+            >
+              <BookOpen size={12} aria-hidden="true" />
+              Source
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="claim-inline-action"
+            onClick={() => onSelectClaim(claim.id)}
+            aria-pressed={isSelected}
+          >
+            <SlidersHorizontal size={12} aria-hidden="true" />
+            Inspect
+          </button>
+        </div>
+      </header>
+
+      <p className="claim-card-text">{claim.text}</p>
+
+      {displayedEvidence.length > 0 ? (
+        <div className="claim-evidence-list" aria-label="Supporting and refuting passages">
+          {displayedEvidence.map((edge) => (
+            <InlineEvidenceQuote
+              key={edge.id}
+              edge={edge}
+              claimText={claim.text}
+              onOpenContext={onOpenContext}
+            />
+          ))}
+          {hiddenCount > 0 ? (
+            <button
+              type="button"
+              className="claim-more-btn"
+              onClick={() => setExpanded(true)}
+            >
+              <ChevronDown size={13} aria-hidden="true" />
+              Show {hiddenCount} more {hiddenCount === 1 ? 'passage' : 'passages'}
+            </button>
+          ) : expanded && visibleEvidence.length > 2 ? (
+            <button
+              type="button"
+              className="claim-more-btn"
+              onClick={() => setExpanded(false)}
+            >
+              <ChevronUp size={13} aria-hidden="true" />
+              Show less
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <p className="claim-no-evidence text-muted">
+          No supporting or refuting passage matched above the confidence threshold.
+        </p>
+      )}
+    </article>
+  );
+}
+
 export function ClaimsTable({
   claims,
   selectedClaimId,
   sortField,
   sortDirection,
+  includeNeutral = false,
   hasActiveFilters = false,
   onSelectClaim,
   onOpenContext,
@@ -59,7 +295,7 @@ export function ClaimsTable({
         description={
           hasActiveFilters
             ? 'No claims match your current search, document, or verdict filters.'
-            : 'Run the analysis pipeline to extract claims and verify them across your papers.'
+            : 'Run the analysis pipeline to extract key claims and verify them across your papers.'
         }
         action={
           hasActiveFilters && onResetFilters ? (
@@ -74,177 +310,47 @@ export function ClaimsTable({
   }
 
   return (
-    <>
-      <div className="table-wrap desktop-table-only">
-        <table className="data-table" aria-label="Extracted claims">
-          <thead>
-            <tr>
-              <th>Claim</th>
-              <th>
-                <button type="button" className="sort-button" onClick={() => onSort('source_name')}>
-                  Source
-                  <SortIcon active={sortField === 'source_name'} direction={sortDirection} />
-                </button>
-              </th>
-              <th>
-                <button type="button" className="sort-button" onClick={() => onSort('confidence')}>
-                  Confidence
-                  <SortIcon active={sortField === 'confidence'} direction={sortDirection} />
-                </button>
-              </th>
-              <th>
-                <button
-                  type="button"
-                  className="sort-button"
-                  onClick={() => onSort('evidence_count')}
-                >
-                  Verdict
-                  <SortIcon active={sortField === 'evidence_count'} direction={sortDirection} />
-                </button>
-              </th>
-              {onOpenContext ? <th>Context</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {claims.map((claim) => {
-              const counts = summarizeEvidence(claim);
-              const isSelected = claim.id === selectedClaimId;
-              return (
-                <tr
-                  key={claim.id}
-                  className={isSelected ? 'claim-row-selected' : undefined}
-                  onClick={() => onSelectClaim(claim.id)}
-                >
-                  <td>
-                    <button
-                      type="button"
-                      className="sort-button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onSelectClaim(claim.id);
-                      }}
-                      aria-pressed={isSelected}
-                    >
-                      <span>{claim.text}</span>
-                    </button>
-                  </td>
-                  <td className="text-muted">
-                    {claim.source_name}
-                    {claim.page_no ? ` · p.${claim.page_no}` : ''}
-                  </td>
-                  <td className="mono">{Math.round(claim.confidence * 100)}%</td>
-                  <td>
-                    <div className="cluster">
-                      {!claim.has_evidence ? (
-                        <Badge variant="warning">No verdict</Badge>
-                      ) : (
-                        <>
-                          {counts.entailment > 0 ? (
-                            <Badge variant="entailment">{counts.entailment} support</Badge>
-                          ) : null}
-                          {counts.contradiction > 0 ? (
-                            <Badge variant="contradiction">{counts.contradiction} refute</Badge>
-                          ) : null}
-                        </>
-                      )}
-                      {counts.neutral > 0 ? (
-                        <Badge variant="neutral">{counts.neutral} context</Badge>
-                      ) : null}
-                    </div>
-                  </td>
-                  {onOpenContext ? (
-                    <td>
-                      <button
-                        type="button"
-                        className="evidence-toggle-btn"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onOpenContext({
-                            documentId: claim.source_document_id,
-                            documentName: claim.source_name,
-                            charStart: claim.char_start,
-                            charEnd: claim.char_end,
-                            pageNo: claim.page_no,
-                            heading: 'Claim Source Context',
-                          });
-                        }}
-                      >
-                        <BookOpen size={13} aria-hidden="true" />
-                        Read
-                      </button>
-                    </td>
-                  ) : null}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+    <div className="claims-feed" aria-label="Extracted claims">
+      <div className="claims-sort-bar">
+        <span className="text-muted">Sort by:</span>
+        <button
+          type="button"
+          className={`claims-sort-chip${sortField === 'evidence_count' ? ' is-active' : ''}`}
+          onClick={() => onSort('evidence_count')}
+        >
+          Verified first
+          <SortIcon active={sortField === 'evidence_count'} direction={sortDirection} />
+        </button>
+        <button
+          type="button"
+          className={`claims-sort-chip${sortField === 'source_name' ? ' is-active' : ''}`}
+          onClick={() => onSort('source_name')}
+        >
+          Document
+          <SortIcon active={sortField === 'source_name'} direction={sortDirection} />
+        </button>
+        <button
+          type="button"
+          className={`claims-sort-chip${sortField === 'confidence' ? ' is-active' : ''}`}
+          onClick={() => onSort('confidence')}
+        >
+          Relevance
+          <SortIcon active={sortField === 'confidence'} direction={sortDirection} />
+        </button>
       </div>
 
-      <div className="mobile-card-list" aria-label="Extracted claims list">
-        {claims.map((claim) => {
-          const counts = summarizeEvidence(claim);
-          const isSelected = claim.id === selectedClaimId;
-          return (
-            <article
-              key={claim.id}
-              className={`surface-card surface-card-compact stack-sm ${
-                isSelected ? 'claim-row-selected' : ''
-              }`}
-            >
-              <button
-                type="button"
-                className="sort-button"
-                onClick={() => onSelectClaim(claim.id)}
-                aria-pressed={isSelected}
-              >
-                <strong>{claim.text}</strong>
-              </button>
-              <div className="cluster text-muted">
-                <span>{claim.source_name}</span>
-                {claim.page_no ? <span>· p.{claim.page_no}</span> : null}
-                <span className="mono">· {Math.round(claim.confidence * 100)}%</span>
-              </div>
-              <div className="cluster">
-                {!claim.has_evidence ? (
-                  <Badge variant="warning">No verdict</Badge>
-                ) : (
-                  <>
-                    {counts.entailment > 0 ? (
-                      <Badge variant="entailment">{counts.entailment} support</Badge>
-                    ) : null}
-                    {counts.contradiction > 0 ? (
-                      <Badge variant="contradiction">{counts.contradiction} refute</Badge>
-                    ) : null}
-                  </>
-                )}
-                {counts.neutral > 0 ? (
-                  <Badge variant="neutral">{counts.neutral} context</Badge>
-                ) : null}
-                {onOpenContext ? (
-                  <button
-                    type="button"
-                    className="evidence-toggle-btn"
-                    onClick={() =>
-                      onOpenContext({
-                        documentId: claim.source_document_id,
-                        documentName: claim.source_name,
-                        charStart: claim.char_start,
-                        charEnd: claim.char_end,
-                        pageNo: claim.page_no,
-                        heading: 'Claim Source Context',
-                      })
-                    }
-                  >
-                    <BookOpen size={13} aria-hidden="true" />
-                    Read in document
-                  </button>
-                ) : null}
-              </div>
-            </article>
-          );
-        })}
+      <div className="claims-card-stack">
+        {claims.map((claim) => (
+          <ClaimCard
+            key={claim.id}
+            claim={claim}
+            isSelected={claim.id === selectedClaimId}
+            includeNeutral={includeNeutral}
+            onSelectClaim={onSelectClaim}
+            onOpenContext={onOpenContext}
+          />
+        ))}
       </div>
-    </>
+    </div>
   );
 }
