@@ -214,27 +214,26 @@ class LocalLlamaNLIClassifier:
         self.model_name = f"local-llm-nli-v1:{runtime.model_label}"[:200]
 
     def _classify_one(self, premise: str, hypothesis: str) -> NLIResult:
-        if _is_russian(premise + " " + hypothesis):
-            sys_prompt = (
-                "Ты строгий судья по проверке фактов (NLI). Определи, как фрагмент (Passage) относится к утверждению (Claim):\n"
-                "- entailment: фрагмент ПОДТВЕРЖДАЕТ утверждение (согласен с тем же выводом).\n"
-                "- contradiction: фрагмент ОПРОВЕРГАЕТ утверждение (говорит обратное).\n"
-                "- neutral: фрагмент говорит о другой теме или другом аспекте (не подтверждает и не опровергает именно этот тезис).\n"
-                'Верни строго JSON: {"label": "entailment"|"contradiction"|"neutral", "confidence": 0.9}'
-            )
-        else:
-            sys_prompt = (
-                "You are a strict scientific fact-verification (NLI) judge. Determine how Passage relates to Claim:\n"
-                "- entailment: Passage DIRECTLY confirms the exact claim.\n"
-                "- contradiction: Passage DIRECTLY refutes or reports the opposite effect of the claim.\n"
-                "- neutral: Passage only shares a broad topic or discusses a different aspect.\n"
-                'Return ONLY valid JSON: {"label": "entailment"|"contradiction"|"neutral", "confidence": 0.9}'
-            )
+        sys_prompt = (
+            "You are a strict scientific fact-verification (NLI) judge. Compare whether Passage agrees with or opposes Claim.\n"
+            "CRITICAL RULE ON POLARITY:\n"
+            "- If Claim states a NEGATIVE effect (e.g. 'X weakens/reduces/harms Y') and Passage ALSO reports negative "
+            "effects ('weakens, declines, fails to develop, slows down'), they AGREE -> label MUST be 'entailment', "
+            "NEVER 'contradiction'!\n"
+            "- 'contradiction' ONLY if Passage states the OPPOSITE direction (e.g. Claim says 'X weakens Y', Passage says "
+            "'X strengthens/improves Y' or 'X has no negative effect on Y').\n"
+            "- 'neutral' if Passage discusses a different aspect or topic without confirming or refuting the exact claim.\n"
+            "Example:\n"
+            'Claim: "Хронический недосып ослабляет когнитивные функции человека."\n'
+            'Passage: "В этой связи может слабеть память, не развиваться творческое мышление и снижаться внимание."\n'
+            'Output: {"reason": "Both state the factor weakens cognitive functions.", "label": "entailment", "confidence": 0.92}\n'
+            'Return ONLY valid JSON with keys "reason" (<=12 words), "label" ("entailment"|"contradiction"|"neutral"), "confidence" (0.0-1.0).'
+        )
 
         data = self.runtime.chat_json(
             system_prompt=sys_prompt,
             user_prompt=f"Claim: {hypothesis[:400]}\nPassage: {premise[:750]}",
-            max_tokens=32,
+            max_tokens=72,
             temperature=0.0,
         )
         raw_lbl = str(data.get("label", "neutral")).strip().lower()

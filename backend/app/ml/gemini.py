@@ -447,6 +447,8 @@ class GeminiNLIClassifier:
             "CRITICAL RULE: Shared topic or shared keywords (e.g. both texts mention AI risks or cognition) is NOT `entailment`! "
             "For example, if `claim` says 'Easy AI answers lower perceived task difficulty' and `passage` says "
             "'Delegating tasks to AI reduces critical thinking', those are DIFFERENT claims on a similar topic -> label MUST be `neutral`.\n"
+            "POLARITY RULE: If `claim` asserts a negative effect (e.g. 'X weakens/reduces Y') and `passage` also reports "
+            "that negative effect (e.g. 'memory weakens, creativity fails to develop'), they AGREE -> `entailment`, NOT `contradiction`.\n"
             "When in doubt, ALWAYS choose `neutral`.\n"
             '- Return ONLY valid JSON matching: {"verdicts": [{"id": 0, "label": "entailment"|"contradiction"|"neutral", "confidence": 0.85}]}'
         )
