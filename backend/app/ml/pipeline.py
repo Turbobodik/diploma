@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 from sqlalchemy import delete, select
@@ -17,9 +19,17 @@ from app.core.config import settings as default_settings
 from app.core.constants import DocumentStatus, JobKind, JobStatus, MediaType
 from app.core.metrics import ANALYSIS_JOBS_TOTAL
 from app.db import SessionLocal
-from app.ml.chunker import split_passages
+from app.ml.chunker import split_passages, split_sentences_with_spans
 from app.ml.claim_extractor import LocalClaimExtractor
 from app.ml.embedder import Embedder, SentenceTransformersEmbedder, StubEmbedder
+from app.ml.gemini import (
+    GeminiClaimExtractor,
+    GeminiClient,
+    GeminiNLIClassifier,
+    OpenAICompatClient,
+    StructuredLLMClient,
+)
+from app.ml.local_llm import LocalLlamaClaimExtractor, LocalLlamaNLIClassifier, LocalLlamaRuntime
 from app.ml.nli import NLIClassifier, StubNLIClassifier, TransformersNLIClassifier
 from app.models.orm import (
     AnalysisJob,
@@ -33,12 +43,37 @@ from app.models.orm import (
 
 logger = logging.getLogger("factmap.pipeline")
 
+_ANAPHORIC_PREMISE_RE = re.compile(
+    r"^(?:"
+    r"в\s+этой\s+связи|при\s+этом|в\s+связи\s+с\s+этим|поэтому|таким\s+образом|"
+    r"это\b|эта\b|этот\b|эти\b|этих\b|данный\b|данная\b|данное\b|данные\b|такой\b|такая\b|такое\b|такие\b|"
+    r"он\b|она\b|оно\b|они\b|его\b|её\b|ее\b|их\b|"
+    r"in\s+this\s+regard|therefore|thus|however|moreover|furthermore|consequently|"
+    r"this\b|these\b|those\b|such\b|it\b|they\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _enrich_anaphoric_premise(passage_text: str, prev_passage_text: str) -> str:
+    """Prepend the last sentence of the preceding passage when a passage opens with a dangling reference."""
+    if not prev_passage_text or not _ANAPHORIC_PREMISE_RE.match(passage_text.strip()):
+        return passage_text
+    prev_spans = split_sentences_with_spans(prev_passage_text)
+    if not prev_spans:
+        return passage_text
+    s, e = prev_spans[-1]
+    lead = prev_passage_text[s:e].strip()
+    if not lead or len(lead) > 280:
+        lead = lead[-260:].strip()
+    return f"{lead} {passage_text}" if lead else passage_text
+
 
 @dataclass
 class MLComponents:
     embedder: Embedder
     nli: NLIClassifier
-    claim_extractor: LocalClaimExtractor
+    claim_extractor: LocalClaimExtractor | GeminiClaimExtractor | LocalLlamaClaimExtractor
 
 
 _cache_lock = threading.Lock()
@@ -46,61 +81,144 @@ _cached_key: tuple | None = None
 _cached_components: MLComponents | None = None
 
 
+def _build_llm_client(cfg: Settings) -> StructuredLLMClient | None:
+    if cfg.groq_api_key:
+        return OpenAICompatClient(
+            cfg.groq_api_key,
+            model=cfg.groq_model,
+            base_url=cfg.groq_base_url,
+            provider="groq",
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+    if cfg.llm_api_key:
+        return OpenAICompatClient(
+            cfg.llm_api_key,
+            model=cfg.llm_model,
+            base_url=cfg.llm_base_url,
+            provider="llm",
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+    if cfg.gemini_api_key:
+        return GeminiClient(
+            cfg.gemini_api_key,
+            model=cfg.gemini_model,
+            timeout_seconds=cfg.gemini_timeout_seconds,
+        )
+    return None
+
+
 def build_ml_components(cfg: Settings) -> MLComponents:
+    llm_client = _build_llm_client(cfg)
+    use_local_llm = bool(cfg.local_llm_model_path) and llm_client is None
+
     if cfg.ml_backend == "stub":
         embedder: Embedder = StubEmbedder()
-        nli: NLIClassifier = StubNLIClassifier()
+        local_nli: NLIClassifier = StubNLIClassifier()
     elif cfg.ml_backend == "transformers":
         embedder = SentenceTransformersEmbedder(
             cfg.embedding_model,
             device=cfg.ml_device,
             batch_size=cfg.ml_batch_size,
         )
-        nli = TransformersNLIClassifier(
-            cfg.nli_model,
-            device=cfg.ml_device,
-            batch_size=cfg.ml_batch_size,
-            max_length=cfg.nli_max_length,
-            class_weights=cfg.nli_class_weights,
-        )
+        # Skip loading mDeBERTa (~1.1 GB RAM) when the self-hosted GGUF LLM handles NLI.
+        if use_local_llm:
+            local_nli = StubNLIClassifier()
+        else:
+            local_nli = TransformersNLIClassifier(
+                cfg.nli_model,
+                device=cfg.ml_device,
+                batch_size=cfg.ml_batch_size,
+                max_length=cfg.nli_max_length,
+                class_weights=cfg.nli_class_weights,
+                min_verdict_confidence=cfg.nli_min_confidence,
+            )
     else:
         raise ValueError(f"Unsupported ML_BACKEND={cfg.ml_backend!r} (expected 'transformers' or 'stub')")
 
-    extractor = LocalClaimExtractor(
+    local_extractor = LocalClaimExtractor(
         mode=cfg.claim_mode,
         threshold=cfg.claim_threshold,
         max_claims_per_doc=cfg.max_claims_per_doc,
         embedder=embedder,
-        nli_classifier=nli if cfg.claim_mode == "nli" else None,
+        nli_classifier=local_nli if cfg.claim_mode == "nli" else None,
     )
-    return MLComponents(embedder=embedder, nli=nli, claim_extractor=extractor)
+
+    if llm_client is not None:
+        extractor: LocalClaimExtractor | GeminiClaimExtractor | LocalLlamaClaimExtractor = GeminiClaimExtractor(
+            client=llm_client,
+            fallback=local_extractor,
+            max_claims_per_doc=cfg.max_claims_per_doc,
+        )
+        nli: NLIClassifier = GeminiNLIClassifier(
+            client=llm_client,
+            fallback=local_nli,
+            min_verdict_confidence=max(0.65, cfg.nli_min_confidence),
+        )
+        return MLComponents(embedder=embedder, nli=nli, claim_extractor=extractor)
+
+    if use_local_llm:
+        runtime = LocalLlamaRuntime(
+            cfg.local_llm_model_path,
+            n_ctx=cfg.local_llm_n_ctx,
+            n_threads=cfg.local_llm_threads,
+        )
+        local_llm_extractor = LocalLlamaClaimExtractor(
+            runtime=runtime,
+            base_extractor=local_extractor,
+            max_claims_per_doc=cfg.max_claims_per_doc,
+        )
+        local_llm_nli = LocalLlamaNLIClassifier(
+            runtime=runtime,
+            fallback=local_nli,
+            min_verdict_confidence=max(0.70, cfg.nli_min_confidence),
+        )
+        return MLComponents(embedder=embedder, nli=local_llm_nli, claim_extractor=local_llm_extractor)
+
+    return MLComponents(embedder=embedder, nli=local_nli, claim_extractor=local_extractor)
 
 
 def get_ml_components(cfg: Settings | None = None) -> MLComponents:
     global _cached_key, _cached_components
     active = cfg or default_settings
+    active_llm_label = (
+        f"groq:{active.groq_model}"
+        if active.groq_api_key
+        else f"llm:{active.llm_model}"
+        if active.llm_api_key
+        else f"gemini:{active.gemini_model}"
+        if active.gemini_api_key
+        else f"local-llm:{Path(active.local_llm_model_path).stem}"
+        if active.local_llm_model_path
+        else "off"
+    )
     key = (
         active.ml_backend,
         active.embedding_model,
         active.nli_model,
         active.nli_class_weights,
+        active.nli_min_confidence,
         active.nli_max_length,
         active.claim_mode,
         active.claim_threshold,
         active.max_claims_per_doc,
         active.ml_batch_size,
         active.ml_device,
+        active.local_llm_model_path,
+        active.local_llm_n_ctx,
+        active.local_llm_threads,
+        active_llm_label,
     )
     with _cache_lock:
         if _cached_components is not None and _cached_key == key:
             return _cached_components
         t0 = time.perf_counter()
         logger.info(
-            "Loading ML components backend=%s embed=%s nli=%s claim_mode=%s device=%s",
+            "Loading ML components backend=%s embed=%s nli=%s claim_mode=%s llm=%s device=%s",
             active.ml_backend,
             active.embedding_model,
             active.nli_model,
             active.claim_mode,
+            active_llm_label,
             active.ml_device,
         )
         _cached_components = build_ml_components(active)
@@ -277,15 +395,25 @@ def run_project_pipeline(
 
             nli_pairs: list[tuple[str, str, str, str]] = []
             if doc_claims and doc_passages:
+                # Map (document_id, ordinal) -> text so anaphoric passages like "В этой связи..."
+                # can carry the final sentence of the preceding passage as NLI premise context.
+                passage_by_ord: dict[tuple[str, int], str] = {
+                    (p["document_id"], int(p["ordinal"])): p["text"] for p in doc_passages
+                }
                 claim_vecs = ml.embedder.encode_queries([c["text"] for c in doc_claims])
                 sim_matrix = np.matmul(claim_vecs, passage_vecs.T)
                 _update_job(job_ids[active_stage], progress_pct=55, session_factory=session_factory)
 
+                multi_doc_corpus = len(docs) >= 2
                 for ci, claim in enumerate(doc_claims):
                     scores_row = sim_matrix[ci]
                     ranked: list[tuple[float, dict]] = []
                     for pi, passage in enumerate(doc_passages):
                         same_doc = passage["document_id"] == claim["document_id"]
+                        # When comparing multiple papers, never let a paper self-confirm its own
+                        # abstract against its own conclusion; keep intra-doc lookup only for single-paper projects.
+                        if multi_doc_corpus and same_doc:
+                            continue
                         overlaps = not (
                             passage["char_end"] <= claim["char_start"]
                             or passage["char_start"] >= claim["char_end"]
@@ -307,7 +435,11 @@ def run_project_pipeline(
                                 score=Decimal(f"{round(score, 5):.5f}"),
                             )
                         )
-                        nli_pairs.append((claim["id"], passage["id"], passage["text"], claim["text"]))
+                        premise_text = _enrich_anaphoric_premise(
+                            passage["text"],
+                            passage_by_ord.get((passage["document_id"], int(passage["ordinal"]) - 1), ""),
+                        )
+                        nli_pairs.append((claim["id"], passage["id"], premise_text, claim["text"]))
 
             _update_job(
                 job_ids[active_stage],

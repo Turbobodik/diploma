@@ -115,6 +115,42 @@
   box-shadow: var(--shadow-sm);
 }
 
+.inspector-fullscreen-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(0.75rem, 2.5vw, 2rem);
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+.inspector-fullscreen-shell {
+  width: min(68rem, 100%);
+  height: min(92vh, 56rem);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.inspector-fullscreen-shell .inspector-drawer-card.is-fullscreen {
+  height: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: clamp(1.25rem, 2.5vw, 2rem);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg, 0 24px 60px rgba(0, 0, 0, 0.28));
+  background: var(--bg-surface);
+}
+
+.inspector-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--space-3);
+}
+
 /* Document Dropzone */
 .dropzone {
   border: 2px dashed var(--border-strong);
@@ -754,6 +790,356 @@
   color: var(--text-primary);
 }
 
+/* Big Picture Synthesis Card */
+.big-picture-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.big-picture-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.big-picture-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.big-picture-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.big-picture-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.big-picture-subtitle {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.big-picture-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+@media (max-width: 767px) {
+  .big-picture-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.big-picture-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.big-picture-col-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.big-picture-col-title.is-entailment {
+  color: var(--nli-entailment);
+}
+
+.big-picture-col-title.is-contradiction {
+  color: var(--nli-contradiction);
+}
+
+.big-picture-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.big-picture-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.big-picture-item:hover {
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.big-picture-claim {
+  font-size: 0.86rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.big-picture-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+
+.big-picture-open-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  font-weight: 600;
+  color: var(--accent-primary-text);
+  flex-shrink: 0;
+}
+
+.big-picture-empty {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+/* Clean Claims & Evidence Feed */
+.claims-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.claims-sort-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+}
+
+.claims-sort-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.claims-sort-chip:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.claims-sort-chip.is-active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.claims-card-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.claim-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  text-align: left;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.claim-card:hover {
+  border-color: var(--border-strong);
+}
+
+.claim-card.is-selected {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px var(--accent-primary-soft);
+}
+
+.claim-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.claim-card-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.claim-source-tag {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claim-inline-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.claim-inline-action:hover {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.claim-card-text-btn {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.55;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+
+.claim-card-text-btn:hover {
+  color: var(--accent-primary-text);
+}
+
+.claim-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}
+
+.claim-evidence-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border-left: 3px solid var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.claim-evidence-quote.is-entailment {
+  border-left-color: var(--nli-entailment);
+}
+
+.claim-evidence-quote.is-contradiction {
+  border-left-color: var(--nli-contradiction);
+}
+
+.claim-evidence-quote.is-neutral {
+  border-left-color: var(--nli-neutral);
+}
+
+.claim-evidence-quote-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.claim-evidence-score {
+  font-size: 0.76rem;
+}
+
+.claim-evidence-source {
+  font-size: 0.78rem;
+  margin-left: auto;
+}
+
+.claim-evidence-quote-body {
+  margin: 0;
+  font-size: 0.89rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.claim-more-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.45rem;
+  border: none;
+  background: transparent;
+  color: var(--accent-primary-text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.claim-more-btn:hover {
+  text-decoration: underline;
+}
+
+.claim-no-evidence {
+  margin: 0;
+  font-size: 0.84rem;
+}
+
 @media (max-width: 1023px) {
   .auth-page {
     grid-template-columns: 1fr;
@@ -788,5 +1174,13 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+
+  .claim-card {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .claim-evidence-source {
+    margin-left: 0;
   }
 }

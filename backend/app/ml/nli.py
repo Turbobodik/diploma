@@ -58,11 +58,14 @@ class NLIClassifier(Protocol):
 def apply_class_weights(
     raw_probs: dict[NliLabel, float],
     class_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    min_verdict_confidence: float = 0.0,
 ) -> tuple[NliLabel, float, dict[NliLabel, float]]:
     """Apply post-hoc prior weights `(w_entailment, w_contradiction, w_neutral)` and renormalize.
 
     Adjusting class priors calibrated on an in-domain training split corrects MNLI
     over-prediction of `neutral` on hedged scientific prose at zero runtime latency cost.
+    When `min_verdict_confidence > 0`, uncertain `entailment` / `contradiction` winners
+    below the floor are downgraded to `neutral` to prevent false positive verdicts.
     """
     w_e, w_c, w_n = class_weights
     weighted: dict[NliLabel, float] = {
@@ -76,6 +79,8 @@ def apply_class_weights(
     else:
         adjusted = {lbl: val / total for lbl, val in weighted.items()}
     best_label: NliLabel = max(adjusted, key=lambda lbl: adjusted[lbl])
+    if best_label != "neutral" and min_verdict_confidence > 0.0 and adjusted[best_label] < min_verdict_confidence:
+        best_label = "neutral"
     best_score = round(max(0.0, min(1.0, adjusted[best_label])), 3)
     return best_label, best_score, adjusted
 
@@ -153,14 +158,22 @@ class TransformersNLIClassifier:
         batch_size: int = 16,
         max_length: int = 320,
         class_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        min_verdict_confidence: float = 0.0,
     ) -> None:
+        import os
+
         import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        raw_threads = os.environ.get("ML_NUM_THREADS") or os.environ.get("OMP_NUM_THREADS")
+        if raw_threads and raw_threads.isdigit() and int(raw_threads) > 0:
+            torch.set_num_threads(int(raw_threads))
 
         self.model_name = model_name
         self.batch_size = batch_size
         self.max_length = max_length
         self.class_weights = class_weights
+        self.min_verdict_confidence = min_verdict_confidence
         self._lock = threading.Lock()
         self._torch = torch
 
@@ -189,7 +202,7 @@ class TransformersNLIClassifier:
         order = sorted(range(len(pairs)), key=lambda idx: len(pairs[idx][0]) + len(pairs[idx][1]))
         out: list[dict[NliLabel, float] | None] = [None] * len(pairs)
 
-        with self._lock, torch.no_grad():
+        with self._lock, torch.inference_mode():
             for start in range(0, len(order), self.batch_size):
                 batch_indices = order[start : start + self.batch_size]
                 premises = [pairs[i][0] for i in batch_indices]
@@ -205,6 +218,7 @@ class TransformersNLIClassifier:
                 encoded = {k: v.to(self._device) for k, v in encoded.items()}
                 logits = self._model(**encoded).logits
                 probs_tensor = torch.softmax(logits, dim=-1).cpu().tolist()
+                del logits, encoded
                 for orig_idx, row in zip(batch_indices, probs_tensor, strict=True):
                     out[orig_idx] = {
                         self._index_to_label[idx]: float(max(0.0, min(1.0, val)))
@@ -217,7 +231,11 @@ class TransformersNLIClassifier:
         raw_list = self.predict_raw_probs(pairs)
         results: list[NLIResult] = []
         for raw_probs in raw_list:
-            best_label, best_score, adjusted = apply_class_weights(raw_probs, self.class_weights)
+            best_label, best_score, adjusted = apply_class_weights(
+                raw_probs,
+                self.class_weights,
+                min_verdict_confidence=self.min_verdict_confidence,
+            )
             results.append(
                 NLIResult(
                     label=best_label,

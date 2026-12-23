@@ -25,6 +25,7 @@ import { Modal } from '../components/common/Modal';
 import { Select } from '../components/common/Select';
 import { Skeleton } from '../components/common/Skeleton';
 import { AnalysisProgress } from '../features/workspace/AnalysisProgress';
+import { BigPictureSummary } from '../features/workspace/BigPictureSummary';
 import { ClaimDetailDrawer } from '../features/workspace/ClaimDetailDrawer';
 import { ClaimsTable } from '../features/workspace/ClaimsTable';
 import {
@@ -112,6 +113,7 @@ export default function WorkspacePage() {
   );
   const [selectedPassageId, setSelectedPassageId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [inspectorFullscreen, setInspectorFullscreen] = useState<boolean>(false);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [contextTarget, setContextTarget] = useState<DocumentContextTarget | null>(null);
@@ -153,11 +155,21 @@ export default function WorkspacePage() {
         pendingDeleteDoc === null
       ) {
         setInspectorOpen(false);
+        setInspectorFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [contextTarget, renameOpen, pendingDeleteDoc]);
+
+  useEffect(() => {
+    if (!inspectorOpen || !inspectorFullscreen || !selectedClaim) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [inspectorOpen, inspectorFullscreen, selectedClaim]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -597,6 +609,17 @@ export default function WorkspacePage() {
 
           {showPipelineProgress ? <AnalysisProgress jobs={jobs} /> : null}
 
+          <BigPictureSummary
+            claims={sortedClaims}
+            documentCount={readyDocsCount}
+            onFocusClaim={(claimId) => {
+              setSelectedPassageId(null);
+              dispatch(selectClaim(claimId));
+              setInspectorFullscreen(true);
+              setInspectorOpen(true);
+            }}
+          />
+
           <section
             className="surface-card surface-card-compact stack-sm"
             aria-label="Filter evidence"
@@ -626,7 +649,9 @@ export default function WorkspacePage() {
               aria-label="Filter claims by verdict"
               id="claims-label-filter"
             >
-              {VERDICT_PILLS.map((pill) => {
+              {VERDICT_PILLS.filter(
+                (pill) => pill.value !== 'neutral' || filters.includeNeutral || filters.label === 'neutral',
+              ).map((pill) => {
                 const isActive = filters.label === pill.value;
                 const count = verdictCounts[pill.value];
                 return (
@@ -660,21 +685,24 @@ export default function WorkspacePage() {
                   type="button"
                   role="tab"
                   className="tab-btn"
-                  aria-selected={viewMode === 'map'}
-                  onClick={() => setViewMode('map')}
-                  id="workspace-tab-map"
+                  aria-selected={viewMode === 'table'}
+                  onClick={() => {
+                    setViewMode('table');
+                    setInspectorOpen(false);
+                  }}
+                  id="workspace-tab-table"
                 >
-                  Interactive Map
+                  Claims &amp; Evidence ({sortedClaims.length})
                 </button>
                 <button
                   type="button"
                   role="tab"
                   className="tab-btn"
-                  aria-selected={viewMode === 'table'}
-                  onClick={() => setViewMode('table')}
-                  id="workspace-tab-table"
+                  aria-selected={viewMode === 'map'}
+                  onClick={() => setViewMode('map')}
+                  id="workspace-tab-map"
                 >
-                  Claims Table ({sortedClaims.length})
+                  Interactive Map
                 </button>
               </div>
 
@@ -708,7 +736,7 @@ export default function WorkspacePage() {
                   checked={filters.includeNeutral}
                   onChange={(event) => dispatch(setIncludeNeutral(event.target.checked))}
                 />
-                <span>Show neutral context edges</span>
+                <span>Show neutral context</span>
               </label>
 
               {hasActiveFilters ? (
@@ -735,11 +763,13 @@ export default function WorkspacePage() {
                   hasActiveFilters={hasActiveFilters}
                   onSelectClaim={(claimId) => {
                     setSelectedPassageId(null);
+                    setInspectorFullscreen(false);
                     setInspectorOpen(true);
                     dispatch(selectClaim(claimId));
                   }}
                   onSelectPassage={(passageId) => {
                     setSelectedPassageId(passageId);
+                    setInspectorFullscreen(false);
                     setInspectorOpen(true);
                   }}
                   onResetFilters={() => dispatch(resetWorkspaceFilters())}
@@ -751,25 +781,34 @@ export default function WorkspacePage() {
                   selectedClaimId={selectedClaimId}
                   sortField={filters.sortField}
                   sortDirection={filters.sortDirection}
+                  includeNeutral={filters.includeNeutral}
                   hasActiveFilters={hasActiveFilters}
+                  overridingEvidenceId={overridingEvidenceId}
                   onSelectClaim={(claimId) => {
                     setSelectedPassageId(null);
+                    setInspectorFullscreen(true);
                     setInspectorOpen(true);
                     dispatch(selectClaim(claimId));
                   }}
                   onOpenContext={(target) => setContextTarget(target)}
+                  onOverrideLabel={(evidenceId, userLabel) =>
+                    void dispatch(overrideEvidenceThunk({ evidenceId, userLabel }))
+                  }
                   onResetFilters={() => dispatch(resetWorkspaceFilters())}
                   onSort={(field) => dispatch(setClaimSort({ field }))}
                 />
               )}
             </div>
 
-            {selectedClaim && !inspectorOpen ? (
+            {selectedClaim && !inspectorOpen && viewMode === 'map' ? (
               <Button
                 variant="primary"
                 size="sm"
                 className="inspector-reopen-btn"
-                onClick={() => setInspectorOpen(true)}
+                onClick={() => {
+                  setInspectorFullscreen(false);
+                  setInspectorOpen(true);
+                }}
                 id="open-inspector-btn"
               >
                 <PanelRightOpen size={15} aria-hidden="true" />
@@ -777,21 +816,67 @@ export default function WorkspacePage() {
               </Button>
             ) : null}
 
-            {selectedClaim && inspectorOpen ? (
+            {selectedClaim && inspectorOpen && !inspectorFullscreen ? (
               <div className="inspector-overlay" role="region" aria-label="Claim Inspector overlay">
                 <ClaimDetailDrawer
                   claim={selectedClaim}
                   focusedPassageId={selectedPassageId}
                   overridingEvidenceId={overridingEvidenceId}
+                  isFullscreen={false}
+                  onToggleFullscreen={() => setInspectorFullscreen(true)}
                   onOverrideLabel={(evidenceId, userLabel) =>
                     void dispatch(overrideEvidenceThunk({ evidenceId, userLabel }))
                   }
                   onOpenContext={(target) => setContextTarget(target)}
-                  onClose={() => setInspectorOpen(false)}
+                  onClose={() => {
+                    setInspectorOpen(false);
+                    setInspectorFullscreen(false);
+                  }}
                 />
               </div>
             ) : null}
           </div>
+
+          {selectedClaim && inspectorOpen && inspectorFullscreen ? (
+            <div
+              className="inspector-fullscreen-backdrop"
+              onClick={() => {
+                setInspectorOpen(false);
+                setInspectorFullscreen(false);
+              }}
+            >
+              <div
+                className="inspector-fullscreen-shell"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Claim Inspector overlay"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <ClaimDetailDrawer
+                  claim={selectedClaim}
+                  focusedPassageId={selectedPassageId}
+                  overridingEvidenceId={overridingEvidenceId}
+                  isFullscreen
+                  onToggleFullscreen={() => {
+                    if (viewMode === 'map') {
+                      setInspectorFullscreen(false);
+                    } else {
+                      setInspectorOpen(false);
+                      setInspectorFullscreen(false);
+                    }
+                  }}
+                  onOverrideLabel={(evidenceId, userLabel) =>
+                    void dispatch(overrideEvidenceThunk({ evidenceId, userLabel }))
+                  }
+                  onOpenContext={(target) => setContextTarget(target)}
+                  onClose={() => {
+                    setInspectorOpen(false);
+                    setInspectorFullscreen(false);
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
 
           <QuickVerifyPanel
             projectId={projectId}

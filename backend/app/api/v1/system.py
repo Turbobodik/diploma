@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi import APIRouter, Response
 
 from app.core.config import settings
@@ -18,12 +20,27 @@ router = APIRouter(tags=["system"])
     },
 )
 def health() -> HealthOut:
+    if settings.groq_api_key:
+        active_backend = f"{settings.ml_backend}+groq"
+        active_nli = f"groq:{settings.groq_model}"
+    elif settings.llm_api_key:
+        active_backend = f"{settings.ml_backend}+llm"
+        active_nli = f"llm:{settings.llm_model}"
+    elif settings.gemini_api_key:
+        active_backend = f"{settings.ml_backend}+gemini"
+        active_nli = f"gemini:{settings.gemini_model}"
+    elif settings.local_llm_model_path:
+        active_backend = f"{settings.ml_backend}+local-llm"
+        active_nli = f"local-llm:{Path(settings.local_llm_model_path).stem}"
+    else:
+        active_backend = settings.ml_backend
+        active_nli = settings.nli_model
     return HealthOut(
         status="ok",
         version="1.0.0",
-        ml_backend=settings.ml_backend,
+        ml_backend=active_backend,
         embedding_model=settings.embedding_model,
-        nli_model=settings.nli_model,
+        nli_model=active_nli,
     )
 
 

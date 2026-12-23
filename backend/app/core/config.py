@@ -65,6 +65,19 @@ class Settings:
     ml_batch_size: int
     ml_device: str  # "cpu" | "cuda" | "auto"
     log_level: str
+    nli_min_confidence: float = 0.0
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = 45.0
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    llm_api_key: str = ""
+    llm_model: str = "llama-3.3-70b-versatile"
+    llm_base_url: str = "https://api.groq.com/openai/v1"
+    local_llm_model_path: str = ""
+    local_llm_n_ctx: int = 2048
+    local_llm_threads: int = 0
 
 
 _EPHEMERAL_FALLBACK_SECRET = secrets.token_urlsafe(48)
@@ -78,8 +91,10 @@ def load_settings() -> Settings:
     )
     jwt_secret = os.environ.get("JWT_SECRET") or os.environ.get("TOKEN_SECRET") or _EPHEMERAL_FALLBACK_SECRET
     ml_backend = os.environ.get("ML_BACKEND", "transformers").strip().lower()
-    default_min_ret = "0.20" if ml_backend == "stub" else "0.35"
+    default_min_ret = "0.20" if ml_backend == "stub" else "0.45"
     min_retrieval_score = max(0.0, min(1.0, float(os.environ.get("MIN_RETRIEVAL_SCORE", default_min_ret))))
+    default_nli_min_conf = "0.0" if ml_backend == "stub" else "0.62"
+    nli_min_confidence = max(0.0, min(0.99, float(os.environ.get("NLI_MIN_CONFIDENCE", default_nli_min_conf))))
     return Settings(
         database_url=_normalize_database_url(raw_db),
         storage_dir=Path(os.environ.get("STORAGE_DIR", str(ROOT / "storage"))),
@@ -101,13 +116,28 @@ def load_settings() -> Settings:
         nli_max_length=max(128, int(os.environ.get("NLI_MAX_LENGTH", "320"))),
         claim_mode=os.environ.get("CLAIM_MODE", "hybrid").strip().lower(),
         claim_threshold=float(os.environ.get("CLAIM_THRESHOLD", "0.55")),
-        max_claims_per_doc=int(os.environ.get("MAX_CLAIMS_PER_DOC", "40")),
-        passage_target_chars=int(os.environ.get("PASSAGE_TARGET_CHARS", "650")),
-        top_k=max(1, min(20, int(os.environ.get("TOP_K", "5")))),
+        max_claims_per_doc=int(os.environ.get("MAX_CLAIMS_PER_DOC", "12")),
+        passage_target_chars=int(os.environ.get("PASSAGE_TARGET_CHARS", "420")),
+        top_k=max(1, min(20, int(os.environ.get("TOP_K", "3")))),
         min_retrieval_score=min_retrieval_score,
         ml_batch_size=max(1, int(os.environ.get("ML_BATCH_SIZE", "16"))),
         ml_device=os.environ.get("ML_DEVICE", "cpu").strip().lower(),
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        nli_min_confidence=nli_min_confidence,
+        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
+        gemini_model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
+        gemini_timeout_seconds=max(5.0, float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "45.0"))),
+        groq_api_key=os.environ.get("GROQ_API_KEY", "").strip(),
+        groq_model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
+        groq_base_url=os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip()
+        or "https://api.groq.com/openai/v1",
+        llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
+        llm_model=os.environ.get("LLM_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
+        llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.groq.com/openai/v1").strip()
+        or "https://api.groq.com/openai/v1",
+        local_llm_model_path=os.environ.get("LOCAL_LLM_MODEL_PATH", "").strip(),
+        local_llm_n_ctx=max(1024, int(os.environ.get("LOCAL_LLM_N_CTX", "2048"))),
+        local_llm_threads=max(0, int(os.environ.get("LOCAL_LLM_THREADS", "0"))),
     )
 
 

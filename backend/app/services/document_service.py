@@ -176,13 +176,13 @@ class DocumentService:
         try:
             extracted = extract_document_text(target, resolved_media_type)
         except Exception as exc:
-            msg = str(exc)[:500]
+            msg = str(exc).replace("\x00", "")[:500] or "Document text extraction failed"
             doc.status = DocumentStatus.FAILED.value
             doc.error_message = msg
             job.status = JobStatus.FAILED.value
             job.progress_pct = 100
             job.error_message = msg
-            job.finished_at = datetime.now(UTC)
+            job.finished_at = max(datetime.now(UTC), now)
             self._db.commit()
             raise UnprocessableError(ErrorCode.EXTRACT_FAILED, msg) from exc
 
@@ -193,7 +193,7 @@ class DocumentService:
             job.status = JobStatus.FAILED.value
             job.progress_pct = 100
             job.error_message = msg
-            job.finished_at = datetime.now(UTC)
+            job.finished_at = max(datetime.now(UTC), now)
             self._db.commit()
             raise UnprocessableError(ErrorCode.EXTRACT_FAILED, msg)
 
@@ -202,7 +202,7 @@ class DocumentService:
         doc.page_count = extracted.page_count
         job.status = JobStatus.SUCCEEDED.value
         job.progress_pct = 100
-        job.finished_at = datetime.now(UTC)
+        job.finished_at = max(datetime.now(UTC), now)
         self._db.commit()
         self._db.refresh(doc)
         project_cache.invalidate_prefix(f"project:{project_id}:")

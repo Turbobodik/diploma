@@ -73,6 +73,7 @@ export const workspaceService = {
     const { data } = await httpClient.post<DocumentItem>(
       `/api/v1/projects/${projectId}/documents`,
       formData,
+      { timeout: 120_000 },
     );
     return data;
   },
@@ -85,6 +86,7 @@ export const workspaceService = {
     const { data } = await httpClient.post<DocumentBatchResponse>(
       `/api/v1/projects/${projectId}/documents/batch`,
       formData,
+      { timeout: 120_000 },
     );
     return data;
   },
@@ -93,7 +95,7 @@ export const workspaceService = {
     const { data } = await httpClient.post<AnalyzeStartedResponse>(
       `/api/v1/projects/${projectId}/analyze`,
       undefined,
-      { params: sync ? { sync: true } : undefined },
+      { params: sync ? { sync: true } : undefined, timeout: 120_000 },
     );
     return data;
   },
@@ -121,6 +123,7 @@ export const workspaceService = {
     const { data } = await httpClient.post<VerifyClaimResponse>(
       `/api/v1/projects/${projectId}/verify`,
       payload,
+      { timeout: 120_000 },
     );
     return data;
   },
@@ -148,7 +151,7 @@ export const workspaceService = {
   },
 
   async getHealth(): Promise<HealthResponse> {
-    const { data } = await httpClient.get<HealthResponse>('/health');
+    const { data } = await httpClient.get<HealthResponse>('/health', { silent: true });
     return data;
   },
 };
