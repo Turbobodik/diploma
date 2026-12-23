@@ -198,8 +198,21 @@ class LocalLlamaClaimExtractor:
         return distilled or base_claims
 
 
+def calibrate_nli_confidence(label: NliLabel, raw_confidence: float) -> float:
+    """Compress chronically overconfident verbalized LLM confidence (VERDI, 2026) into a realistic band."""
+    conf = max(0.0, min(1.0, raw_confidence))
+    if label == "neutral":
+        return round(min(0.84, 0.50 + 0.34 * conf), 3)
+    return round(min(0.90, 0.50 + 0.40 * conf), 3)
+
+
 class LocalLlamaNLIClassifier:
-    """Single-pair strict 3-way NLI verifier backed by a local quantized GGUF LLM."""
+    """Calibrated single-pair 3-way NLI verifier backed by a local quantized GGUF LLM.
+
+    Uses a compact pre-verdict reasoning prompt (`reason` before `label`) tuned on
+    `tests/eval_nli_edge_cases.jsonl` to preserve high polarity/scope precision on 3B
+    models without prompt-bloat degradation, plus conservative confidence calibration.
+    """
 
     def __init__(
         self,
@@ -211,18 +224,19 @@ class LocalLlamaNLIClassifier:
         self.runtime = runtime
         self.fallback = fallback
         self.min_verdict_confidence = min_verdict_confidence
-        self.model_name = f"local-llm-nli-v1:{runtime.model_label}"[:200]
+        self.model_name = f"local-llm-nli-v2:{runtime.model_label}"[:200]
 
     def _classify_one(self, premise: str, hypothesis: str) -> NLIResult:
         sys_prompt = (
-            "You are a strict scientific fact-verification (NLI) judge. Compare whether Passage agrees with or opposes Claim.\n"
-            "CRITICAL RULE ON POLARITY:\n"
-            "- If Claim states a NEGATIVE effect (e.g. 'X weakens/reduces/harms Y') and Passage ALSO reports negative "
-            "effects ('weakens, declines, fails to develop, slows down'), they AGREE -> label MUST be 'entailment', "
-            "NEVER 'contradiction'!\n"
-            "- 'contradiction' ONLY if Passage states the OPPOSITE direction (e.g. Claim says 'X weakens Y', Passage says "
-            "'X strengthens/improves Y' or 'X has no negative effect on Y').\n"
-            "- 'neutral' if Passage discusses a different aspect or topic without confirming or refuting the exact claim.\n"
+            "You are a strict scientific fact-verification (NLI) judge. Compare whether Passage's author agrees with or opposes Claim.\n"
+            "CRITICAL RULES:\n"
+            "- POLARITY AGREEMENT: If Claim states a NEGATIVE or NULL effect ('weakens/reduces/harms/almost no effect') and Passage ALSO "
+            "reports negative or null effects ('weakens, declines, fails to develop, slows down, statistically insignificant / p>0.05'), "
+            "they AGREE -> label MUST be 'entailment', NEVER 'contradiction'!\n"
+            "- CONTRADICTION: ONLY if Passage's own conclusion states the OPPOSITE direction (e.g. 'improves/strengthens' vs 'weakens', "
+            "or 'our experiment did not confirm X / found opposite'), or gives a direct counterexample to an absolute claim.\n"
+            "- NEUTRAL: if Passage discusses a different topic/group, or ONLY states reverse correlation ('people who already have B do more A' "
+            "does NOT confirm or refute 'A causes B').\n"
             "Example:\n"
             'Claim: "Хронический недосып ослабляет когнитивные функции человека."\n'
             'Passage: "В этой связи может слабеть память, не развиваться творческое мышление и снижаться внимание."\n'
@@ -237,16 +251,16 @@ class LocalLlamaNLIClassifier:
             temperature=0.0,
         )
         raw_lbl = str(data.get("label", "neutral")).strip().lower()
-        if raw_lbl not in ("entailment", "contradiction", "neutral"):
-            raw_lbl = "neutral"
-        lbl: NliLabel = raw_lbl  # type: ignore[assignment]
+        lbl: NliLabel = raw_lbl if raw_lbl in ("entailment", "contradiction", "neutral") else "neutral"  # type: ignore[assignment]
         try:
-            conf = round(max(0.0, min(1.0, float(data.get("confidence", 0.8)))), 3)
+            raw_conf = max(0.0, min(1.0, float(data.get("confidence", 0.8))))
         except (TypeError, ValueError):
-            conf = 0.800
-        if lbl != "neutral" and conf < self.min_verdict_confidence:
+            raw_conf = 0.8
+
+        if lbl != "neutral" and raw_conf < self.min_verdict_confidence:
             lbl = "neutral"
 
+        conf = calibrate_nli_confidence(lbl, raw_conf)
         rem = round(max(0.0, (1.0 - conf) / 2.0), 3)
         probs: dict[NliLabel, float] = {"entailment": rem, "contradiction": rem, "neutral": rem}
         probs[lbl] = conf

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from app.core.config import settings as default_settings
 from app.core.constants import DocumentStatus, JobKind, JobStatus, MediaType
 from app.core.metrics import ANALYSIS_JOBS_TOTAL
 from app.db import SessionLocal
-from app.ml.chunker import split_passages
+from app.ml.chunker import split_passages, split_sentences_with_spans
 from app.ml.claim_extractor import LocalClaimExtractor
 from app.ml.embedder import Embedder, SentenceTransformersEmbedder, StubEmbedder
 from app.ml.gemini import (
@@ -41,6 +42,31 @@ from app.models.orm import (
 )
 
 logger = logging.getLogger("factmap.pipeline")
+
+_ANAPHORIC_PREMISE_RE = re.compile(
+    r"^(?:"
+    r"в\s+этой\s+связи|при\s+этом|в\s+связи\s+с\s+этим|поэтому|таким\s+образом|"
+    r"это\b|эта\b|этот\b|эти\b|этих\b|данный\b|данная\b|данное\b|данные\b|такой\b|такая\b|такое\b|такие\b|"
+    r"он\b|она\b|оно\b|они\b|его\b|её\b|ее\b|их\b|"
+    r"in\s+this\s+regard|therefore|thus|however|moreover|furthermore|consequently|"
+    r"this\b|these\b|those\b|such\b|it\b|they\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _enrich_anaphoric_premise(passage_text: str, prev_passage_text: str) -> str:
+    """Prepend the last sentence of the preceding passage when a passage opens with a dangling reference."""
+    if not prev_passage_text or not _ANAPHORIC_PREMISE_RE.match(passage_text.strip()):
+        return passage_text
+    prev_spans = split_sentences_with_spans(prev_passage_text)
+    if not prev_spans:
+        return passage_text
+    s, e = prev_spans[-1]
+    lead = prev_passage_text[s:e].strip()
+    if not lead or len(lead) > 280:
+        lead = lead[-260:].strip()
+    return f"{lead} {passage_text}" if lead else passage_text
 
 
 @dataclass
@@ -369,6 +395,11 @@ def run_project_pipeline(
 
             nli_pairs: list[tuple[str, str, str, str]] = []
             if doc_claims and doc_passages:
+                # Map (document_id, ordinal) -> text so anaphoric passages like "В этой связи..."
+                # can carry the final sentence of the preceding passage as NLI premise context.
+                passage_by_ord: dict[tuple[str, int], str] = {
+                    (p["document_id"], int(p["ordinal"])): p["text"] for p in doc_passages
+                }
                 claim_vecs = ml.embedder.encode_queries([c["text"] for c in doc_claims])
                 sim_matrix = np.matmul(claim_vecs, passage_vecs.T)
                 _update_job(job_ids[active_stage], progress_pct=55, session_factory=session_factory)
@@ -404,7 +435,11 @@ def run_project_pipeline(
                                 score=Decimal(f"{round(score, 5):.5f}"),
                             )
                         )
-                        nli_pairs.append((claim["id"], passage["id"], passage["text"], claim["text"]))
+                        premise_text = _enrich_anaphoric_premise(
+                            passage["text"],
+                            passage_by_ord.get((passage["document_id"], int(passage["ordinal"]) - 1), ""),
+                        )
+                        nli_pairs.append((claim["id"], passage["id"], premise_text, claim["text"]))
 
             _update_job(
                 job_ids[active_stage],

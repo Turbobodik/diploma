@@ -451,7 +451,8 @@ def test_local_llama_nli_classifier_verdicts_confidence_floor_and_fallback():
     )
     preds = verifier.predict_batch(pairs)
     assert [p.label for p in preds] == ["entailment", "contradiction", "neutral"]
-    assert preds[0].model_name == "local-llm-nli-v1:qwen2.5-3b-instruct-q4_k_m"
+    assert preds[0].model_name == "local-llm-nli-v2:qwen2.5-3b-instruct-q4_k_m"
+    assert 0.70 <= preds[0].score <= 0.90
 
     # Fallback kicks in per-pair when local runtime throws
     fb_verifier = LocalLlamaNLIClassifier(
@@ -461,6 +462,19 @@ def test_local_llama_nli_classifier_verdicts_confidence_floor_and_fallback():
     fb_preds = fb_verifier.predict_batch(pairs)
     assert len(fb_preds) == 3
     assert fb_preds[0].model_name == "stub-overlap-v1"
+
+
+def test_anaphoric_premise_enrichment_prepends_previous_sentence_only_when_needed():
+    from app.ml.pipeline import _enrich_anaphoric_premise
+
+    prev = "Введение про образование. Постоянная работа с цифровыми инструментами меняет структуру памяти."
+    anaphoric = "В этой связи может слабеть память и снижаться познавательная активность."
+    enriched = _enrich_anaphoric_premise(anaphoric, prev)
+    assert enriched.startswith("Постоянная работа с цифровыми инструментами")
+    assert enriched.endswith(anaphoric)
+
+    standalone = "У человека растет зависимость от готовой информации."
+    assert _enrich_anaphoric_premise(standalone, prev) == standalone
 
 
 
