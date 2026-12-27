@@ -120,8 +120,8 @@ def build_ml_components(cfg: Settings) -> MLComponents:
             device=cfg.ml_device,
             batch_size=cfg.ml_batch_size,
         )
-        # Skip loading mDeBERTa (~1.1 GB RAM) when the self-hosted GGUF LLM handles NLI.
-        if use_local_llm:
+        # Skip loading mDeBERTa (~1.1 GB RAM / Hub download) when an LLM handles NLI.
+        if use_local_llm or llm_client is not None:
             local_nli = StubNLIClassifier()
         else:
             local_nli = TransformersNLIClassifier(

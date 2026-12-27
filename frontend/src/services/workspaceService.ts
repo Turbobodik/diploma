@@ -60,6 +60,14 @@ export const workspaceService = {
     return data;
   },
 
+  async getDocumentFileBlob(projectId: string, documentId: string): Promise<Blob> {
+    const { data } = await httpClient.get<Blob>(
+      `/api/v1/projects/${projectId}/documents/${documentId}/file`,
+      { responseType: 'blob', timeout: 60_000 },
+    );
+    return data;
+  },
+
   async deleteDocument(projectId: string, documentId: string): Promise<DeleteProjectResponse> {
     const { data } = await httpClient.delete<DeleteProjectResponse>(
       `/api/v1/projects/${projectId}/documents/${documentId}`,

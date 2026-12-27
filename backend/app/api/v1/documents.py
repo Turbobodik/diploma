@@ -1,6 +1,7 @@
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import enforce_rate_limit, get_current_user_id
@@ -63,6 +64,36 @@ def get_document_context(
         char_start=char_start,
         char_end=char_end,
         window=window,
+    )
+
+
+@router.get(
+    "/{document_id}/file",
+    summary="Stream the original uploaded PDF or TXT file inline for the browser viewer",
+    responses={
+        200: {"content": {"application/pdf": {}, "text/plain": {}}, "description": "Original file stream"},
+        401: {"model": ErrorOut, "description": "Unauthorized"},
+        404: {"model": ErrorOut, "description": "Project, document, or stored binary not found"},
+    },
+)
+def get_document_file(
+    project_id: UUID,
+    document_id: UUID,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+) -> Response:
+    filename, media_type, payload = DocumentService(db).get_document_file(
+        user_id, str(project_id), str(document_id)
+    )
+    ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in ('"', "\\") else "_" for ch in filename) or "document"
+    encoded_utf8 = quote(filename, safe="")
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_utf8}',
+            "Cache-Control": "private, max-age=3600",
+        },
     )
 
 

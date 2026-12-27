@@ -306,6 +306,10 @@
   gap: var(--space-4);
 }
 
+.modal-panel-wide {
+  width: min(68rem, 100%);
+}
+
 .modal-header {
   display: flex;
   align-items: center;

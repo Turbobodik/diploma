@@ -47,6 +47,7 @@ CREATE TABLE document (
     error_message    text,
     page_count       integer,
     extracted_text   text,
+    raw_content      bytea,
     created_at       timestamptz  NOT NULL DEFAULT now(),
     updated_at       timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT ck_document_media CHECK (media_type IN ('application/pdf', 'text/plain')),

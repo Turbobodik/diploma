@@ -84,9 +84,14 @@ class GraphService:
         for claim, source_name in claim_rows:
             if document_id and claim.source_document_id != document_id and document_id not in all_ev_doc_ids_by_claim.get(claim.id, set()):
                 continue
-            if needle and needle not in claim.text.lower() and needle not in source_name.lower():
-                continue
             edges = by_claim.get(claim.id, [])
+            if needle:
+                matches_claim = needle in claim.text.lower() or needle in source_name.lower()
+                matches_evidence = any(
+                    needle in e.passage_text.lower() or needle in e.document_name.lower() for e in edges
+                )
+                if not matches_claim and not matches_evidence:
+                    continue
             if label_filter and not edges:
                 continue
             has_ev = any(e.effective_label != NliLabel.NEUTRAL.value for e in edges)

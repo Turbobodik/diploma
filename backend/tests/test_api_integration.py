@@ -492,3 +492,28 @@ def test_document_upload_strips_nul_bytes_for_postgres_safety(api_client: TestCl
     assert ctx.status_code == 200
     assert "\x00" not in ctx.json()["excerpt"]
     assert "Scientific claim with embedded NUL bytes" in ctx.json()["excerpt"]
+
+
+def test_document_file_stream_persists_binary_in_db_and_serves_inline(api_client: TestClient):
+    user = _register(api_client, "pdf-viewer@ehu.lt", name="Viewer Tester")
+    headers = {"Authorization": f"Bearer {user['token']}"}
+    pid = api_client.post("/api/v1/projects", json={"name": "Viewer Corpus"}, headers=headers).json()["id"]
+
+    payload = b"Original study confirms dense retrieval improves recall by 18%."
+    res = api_client.post(
+        f"/api/v1/projects/{pid}/documents",
+        files={"file": ("исследование_2026.txt", payload, "text/plain")},
+        headers=headers,
+    )
+    assert res.status_code == 201, res.text
+    doc_id = res.json()["id"]
+
+    file_res = api_client.get(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/file",
+        headers=headers,
+    )
+    assert file_res.status_code == 200, file_res.text
+    assert file_res.content == payload
+    assert file_res.headers["content-type"].startswith("text/plain")
+    assert "inline;" in file_res.headers["content-disposition"]
+

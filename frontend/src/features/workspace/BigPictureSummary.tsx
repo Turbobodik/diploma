@@ -71,8 +71,8 @@ export function BigPictureSummary({
     );
 
     return {
-      agreed: agreedList.slice(0, 4),
-      disputed: disputedList.slice(0, 4),
+      agreed: agreedList,
+      disputed: disputedList,
       totalAgreed: agreedList.length,
       totalDisputed: disputedList.length,
       unverifiedCount: unverified,

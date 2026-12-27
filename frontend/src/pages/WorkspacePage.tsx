@@ -372,9 +372,19 @@ export default function WorkspacePage() {
     );
   }
 
+  const formatFilterDocName = (filename: string) => {
+    const clean = filename
+      .replace(/\.(pdf|txt)$/i, '')
+      .replace(/-[a-z0-9]{8,}$/i, '')
+      .replace(/[-_]+/g, ' ')
+      .trim();
+    const label = clean || filename;
+    return label.length <= 44 ? label : `${label.slice(0, 43).trimEnd()}…`;
+  };
+
   const documentFilterOptions = [
-    { value: '', label: 'All documents' },
-    ...documents.map((doc) => ({ value: doc.id, label: doc.original_name })),
+    { value: '', label: `All documents (${documents.length})` },
+    ...documents.map((doc) => ({ value: doc.id, label: formatFilterDocName(doc.original_name) })),
   ];
 
   const isStubBackend = health?.ml_backend === 'stub';
@@ -629,7 +639,7 @@ export default function WorkspacePage() {
                 <Input
                   id="claims-search-input"
                   label="Search claims"
-                  placeholder="Search claim text or source filename..."
+                  placeholder="Filter by keyword in claims, evidence quotes, or files..."
                   value={filters.search}
                   onChange={(event) => dispatch(setWorkspaceSearch(event.target.value))}
                 />

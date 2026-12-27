@@ -124,6 +124,29 @@ class DocumentService:
             has_after=win_end < total,
         )
 
+    def get_document_file(
+        self,
+        user_id: str,
+        project_id: str,
+        document_id: str,
+    ) -> tuple[str, str, bytes]:
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        doc = self._docs.get_in_project(project_id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found")
+
+        payload = doc.raw_content
+        if payload is None:
+            target = settings.storage_dir / doc.object_key
+            if target.is_file():
+                payload = target.read_bytes()
+        if payload is None:
+            raise NotFoundError(
+                "Original file binary is unavailable for this older upload. Re-upload the PDF to view it in the built-in viewer."
+            )
+        return doc.original_name, doc.media_type, payload
+
     def upload_document(
         self,
         user_id: str,
@@ -165,6 +188,7 @@ class DocumentService:
             size_bytes=len(payload),
             sha256=digest,
             object_key=object_key,
+            raw_content=payload,
             status=DocumentStatus.PROCESSING.value,
         )
         self._docs.create(doc)
