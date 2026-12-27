@@ -83,6 +83,14 @@ function DocumentContextModalBody({
   const [attachError, setAttachError] = useState<string | null>(null);
   const markRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,36 +122,6 @@ function DocumentContextModalBody({
   }, [projectId, target.documentId, target.charStart, target.charEnd, windowSize]);
 
   useEffect(() => {
-    if (!isPdf || viewMode !== 'pdf' || pdfState.status !== 'idle') return;
-    let cancelled = false;
-    setPdfState({ status: 'loading', blobUrl: null, error: null });
-
-    workspaceService
-      .getDocumentFileBlob(projectId, target.documentId)
-      .then((blob) => {
-        if (cancelled) return;
-        const pdfBlob =
-          blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
-        const url = URL.createObjectURL(pdfBlob);
-        setPdfState({ status: 'ready', blobUrl: url, error: null });
-      })
-      .catch(async (err) => {
-        const { status, message } = await extractBlobErrorMessage(err);
-        if (!cancelled) {
-          setPdfState({
-            status: status === 404 ? 'missing' : 'error',
-            blobUrl: null,
-            error: message,
-          });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isPdf, viewMode, pdfState.status, projectId, target.documentId]);
-
-  useEffect(() => {
     const url = pdfState.blobUrl;
     return () => {
       if (url) {
@@ -151,6 +129,31 @@ function DocumentContextModalBody({
       }
     };
   }, [pdfState.blobUrl]);
+
+  const handleOpenPdfTab = () => {
+    setViewMode('pdf');
+    if (!isPdf || pdfState.status !== 'idle') return;
+    setPdfState({ status: 'loading', blobUrl: null, error: null });
+
+    workspaceService
+      .getDocumentFileBlob(projectId, target.documentId)
+      .then((blob) => {
+        if (!mountedRef.current) return;
+        const pdfBlob =
+          blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+        const url = URL.createObjectURL(pdfBlob);
+        setPdfState({ status: 'ready', blobUrl: url, error: null });
+      })
+      .catch(async (err) => {
+        const { status, message } = await extractBlobErrorMessage(err);
+        if (!mountedRef.current) return;
+        setPdfState({
+          status: status === 404 ? 'missing' : 'error',
+          blobUrl: null,
+          error: message,
+        });
+      });
+  };
 
   const handleAttachPdf = async (file: File) => {
     setAttaching(true);
@@ -209,12 +212,12 @@ function DocumentContextModalBody({
           </div>
 
           {isPdf ? (
-            <div className="segmented-control" role="tablist" aria-label="Document view mode">
+            <div className="doc-view-tabs" role="tablist" aria-label="Document view mode">
               <button
                 type="button"
                 role="tab"
                 aria-selected={viewMode === 'text'}
-                className={viewMode === 'text' ? 'is-active' : undefined}
+                className={`doc-view-tab${viewMode === 'text' ? ' is-active' : ''}`}
                 onClick={() => setViewMode('text')}
               >
                 Highlighted text
@@ -223,8 +226,8 @@ function DocumentContextModalBody({
                 type="button"
                 role="tab"
                 aria-selected={viewMode === 'pdf'}
-                className={viewMode === 'pdf' ? 'is-active' : undefined}
-                onClick={() => setViewMode('pdf')}
+                className={`doc-view-tab${viewMode === 'pdf' ? ' is-active' : ''}`}
+                onClick={handleOpenPdfTab}
                 id="doc-context-pdf-tab"
               >
                 <FileText size={14} aria-hidden="true" />
