@@ -517,3 +517,19 @@ def test_document_file_stream_persists_binary_in_db_and_serves_inline(api_client
     assert file_res.headers["content-type"].startswith("text/plain")
     assert "inline;" in file_res.headers["content-disposition"]
 
+    # PUT /{document_id}/file accepts matching binary and rejects mismatched content (422)
+    put_ok = api_client.put(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/file",
+        files={"file": ("исследование_2026.txt", payload, "text/plain")},
+        headers=headers,
+    )
+    assert put_ok.status_code == 200, put_ok.text
+
+    put_bad = api_client.put(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/file",
+        files={"file": ("other.txt", b"Completely different paper text.", "text/plain")},
+        headers=headers,
+    )
+    assert put_bad.status_code == 422
+
+

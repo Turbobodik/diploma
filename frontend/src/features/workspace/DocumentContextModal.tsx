@@ -1,4 +1,4 @@
-import { AlertCircle, BookOpen, Expand, ExternalLink, FileText } from 'lucide-react';
+import { AlertCircle, BookOpen, Expand, ExternalLink, FileText, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/common/Button';
@@ -33,9 +33,28 @@ interface FetchState {
 }
 
 interface PdfState {
-  status: 'idle' | 'loading' | 'ready' | 'error';
+  status: 'idle' | 'loading' | 'ready' | 'missing' | 'error';
   blobUrl: string | null;
   error: string | null;
+}
+
+async function extractBlobErrorMessage(err: unknown): Promise<{ status: number; message: string }> {
+  const normalized = normalizeAxiosError(err);
+  const maybeResponse = (err as { response?: { status?: number; data?: unknown } } | null)?.response;
+  const status = maybeResponse?.status ?? normalized.status ?? 0;
+  const rawData = maybeResponse?.data;
+  if (rawData instanceof Blob) {
+    try {
+      const text = await rawData.text();
+      const parsed = JSON.parse(text) as { message?: string; detail?: string };
+      if (parsed.message || parsed.detail) {
+        return { status, message: parsed.message ?? parsed.detail ?? normalized.message };
+      }
+    } catch {
+      // Fall back to normalized message below
+    }
+  }
+  return { status, message: normalized.message };
 }
 
 function DocumentContextModalBody({
@@ -60,7 +79,10 @@ function DocumentContextModalBody({
     blobUrl: null,
     error: null,
   });
+  const [attaching, setAttaching] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
   const markRef = useRef<HTMLElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -105,12 +127,13 @@ function DocumentContextModalBody({
         const url = URL.createObjectURL(pdfBlob);
         setPdfState({ status: 'ready', blobUrl: url, error: null });
       })
-      .catch((err) => {
+      .catch(async (err) => {
+        const { status, message } = await extractBlobErrorMessage(err);
         if (!cancelled) {
           setPdfState({
-            status: 'error',
+            status: status === 404 ? 'missing' : 'error',
             blobUrl: null,
-            error: normalizeAxiosError(err).message,
+            error: message,
           });
         }
       });
@@ -128,6 +151,21 @@ function DocumentContextModalBody({
       }
     };
   }, [pdfState.blobUrl]);
+
+  const handleAttachPdf = async (file: File) => {
+    setAttaching(true);
+    setAttachError(null);
+    try {
+      await workspaceService.attachDocumentFile(projectId, target.documentId, file);
+      const pdfBlob = new Blob([file], { type: 'application/pdf' });
+      const url = URL.createObjectURL(pdfBlob);
+      setPdfState({ status: 'ready', blobUrl: url, error: null });
+    } catch (err) {
+      setAttachError(normalizeAxiosError(err).message);
+    } finally {
+      setAttaching(false);
+    }
+  };
 
   const { context, error } = fetched;
   const loading = fetched.windowSize !== windowSize;
@@ -229,6 +267,45 @@ function DocumentContextModalBody({
               <div className="stack-sm">
                 <Skeleton variant="line" count={6} />
               </div>
+            ) : pdfState.status === 'missing' ? (
+              <div className="surface-card surface-card-compact stack-sm">
+                <p className="text-secondary">
+                  This PDF was uploaded before persistent PDF storage was enabled. Attach the same
+                  local file (<strong>{target.documentName}</strong>) once to open it in Chrome PDF
+                  Viewer — existing claims and analysis stay untouched.
+                </p>
+                {attachError ? (
+                  <div className="alert-banner error" role="alert">
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{attachError}</span>
+                  </div>
+                ) : null}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  style={{ display: 'none' }}
+                  onChange={(event) => {
+                    const selected = event.target.files?.[0];
+                    event.target.value = '';
+                    if (selected) {
+                      void handleAttachPdf(selected);
+                    }
+                  }}
+                />
+                <div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={attaching}
+                    onClick={() => fileInputRef.current?.click()}
+                    id="doc-context-attach-pdf-btn"
+                  >
+                    <Upload size={15} aria-hidden="true" />
+                    Attach original PDF (no re-analysis)
+                  </Button>
+                </div>
+              </div>
             ) : pdfState.status === 'error' ? (
               <div className="alert-banner error" role="alert">
                 <AlertCircle size={17} aria-hidden="true" />
@@ -236,6 +313,7 @@ function DocumentContextModalBody({
               </div>
             ) : pdfSrc ? (
               <iframe
+                key={pdfSrc}
                 className="doc-pdf-frame"
                 src={pdfSrc}
                 title={`Original PDF — ${target.documentName}`}

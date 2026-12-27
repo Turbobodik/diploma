@@ -97,6 +97,36 @@ def get_document_file(
     )
 
 
+@router.put(
+    "/{document_id}/file",
+    response_model=DocumentOut,
+    summary="Re-attach original PDF/TXT binary to an existing document without re-running analysis",
+    responses={
+        401: {"model": ErrorOut, "description": "Unauthorized"},
+        404: {"model": ErrorOut, "description": "Project or document not found"},
+        413: {"model": ErrorOut, "description": "File empty or exceeds 20 MB"},
+        415: {"model": ErrorOut, "description": "Unsupported MIME type"},
+        422: {"model": ErrorOut, "description": "File content does not match the original document"},
+    },
+)
+def attach_document_file(
+    project_id: UUID,
+    document_id: UUID,
+    file: UploadFile = File(..., description="Original PDF or TXT file matching the existing document"),
+    user_id: str = Depends(enforce_rate_limit),
+    db: Session = Depends(get_db),
+) -> DocumentOut:
+    payload = file.file.read()
+    return DocumentService(db).attach_document_file(
+        user_id,
+        str(project_id),
+        str(document_id),
+        filename=file.filename or "upload",
+        media_type=file.content_type or "",
+        payload=payload,
+    )
+
+
 @router.delete(
     "/{document_id}",
     response_model=DeleteOut,

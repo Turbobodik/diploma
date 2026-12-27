@@ -34,6 +34,10 @@ class DocumentRepository:
         stmt = select(Document.id).where(Document.project_id == project_id, Document.sha256 == sha256)
         return self._db.scalar(stmt) is not None
 
+    def get_by_sha256(self, project_id: str, sha256: str) -> Document | None:
+        stmt = select(Document).where(Document.project_id == project_id, Document.sha256 == sha256)
+        return self._db.scalar(stmt)
+
     def count_status_summary(self, project_id: str) -> tuple[int, int]:
         ready = int(
             self._db.scalar(

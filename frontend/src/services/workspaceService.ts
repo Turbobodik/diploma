@@ -68,6 +68,17 @@ export const workspaceService = {
     return data;
   },
 
+  async attachDocumentFile(projectId: string, documentId: string, file: File): Promise<DocumentItem> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const { data } = await httpClient.put<DocumentItem>(
+      `/api/v1/projects/${projectId}/documents/${documentId}/file`,
+      formData,
+      { timeout: 60_000 },
+    );
+    return data;
+  },
+
   async deleteDocument(projectId: string, documentId: string): Promise<DeleteProjectResponse> {
     const { data } = await httpClient.delete<DeleteProjectResponse>(
       `/api/v1/projects/${projectId}/documents/${documentId}`,
