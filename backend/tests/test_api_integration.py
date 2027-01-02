@@ -452,5 +452,84 @@ def test_batch_document_upload_partial_success_and_isolation(api_client: TestCli
     assert listed.json()["total"] == 2
 
 
+def test_unhandled_500_preserves_cors_headers(api_client: TestClient):
+    @api_client.app.get("/api/v1/_test_boom")
+    def _boom():
+        raise RuntimeError("simulated unexpected failure")
+
+    res = api_client.get(
+        "/api/v1/_test_boom",
+        headers={"Origin": "http://localhost:5173", "X-Request-ID": "boom-req-1"},
+    )
+    assert res.status_code == 500
+    assert res.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert res.headers.get("access-control-allow-credentials") == "true"
+    assert res.headers.get("x-request-id") == "boom-req-1"
+    body = res.json()
+    assert body["code"] == "internal_error"
+    assert body["request_id"] == "boom-req-1"
+
+
+def test_document_upload_strips_nul_bytes_for_postgres_safety(api_client: TestClient):
+    user = _register(api_client, "nul-safe@ehu.lt", name="Nul Tester")
+    headers = {"Authorization": f"Bearer {user['token']}"}
+    pid = api_client.post("/api/v1/projects", json={"name": "NUL Corpus"}, headers=headers).json()["id"]
+
+    payload = b"Scientific claim\x00 with embedded NUL bytes\x00 improves accuracy by 12%."
+    res = api_client.post(
+        f"/api/v1/projects/{pid}/documents",
+        files={"file": ("nul_paper.txt", payload, "text/plain")},
+        headers=headers,
+    )
+    assert res.status_code == 201, res.text
+    doc_id = res.json()["id"]
+
+    ctx = api_client.get(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/context",
+        params={"char_start": 0, "char_end": 40},
+        headers=headers,
+    )
+    assert ctx.status_code == 200
+    assert "\x00" not in ctx.json()["excerpt"]
+    assert "Scientific claim with embedded NUL bytes" in ctx.json()["excerpt"]
+
+
+def test_document_file_stream_persists_binary_in_db_and_serves_inline(api_client: TestClient):
+    user = _register(api_client, "pdf-viewer@ehu.lt", name="Viewer Tester")
+    headers = {"Authorization": f"Bearer {user['token']}"}
+    pid = api_client.post("/api/v1/projects", json={"name": "Viewer Corpus"}, headers=headers).json()["id"]
+
+    payload = b"Original study confirms dense retrieval improves recall by 18%."
+    res = api_client.post(
+        f"/api/v1/projects/{pid}/documents",
+        files={"file": ("исследование_2026.txt", payload, "text/plain")},
+        headers=headers,
+    )
+    assert res.status_code == 201, res.text
+    doc_id = res.json()["id"]
+
+    file_res = api_client.get(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/file",
+        headers=headers,
+    )
+    assert file_res.status_code == 200, file_res.text
+    assert file_res.content == payload
+    assert file_res.headers["content-type"].startswith("text/plain")
+    assert "inline;" in file_res.headers["content-disposition"]
+
+    # PUT /{document_id}/file accepts matching binary and rejects mismatched content (422)
+    put_ok = api_client.put(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/file",
+        files={"file": ("исследование_2026.txt", payload, "text/plain")},
+        headers=headers,
+    )
+    assert put_ok.status_code == 200, put_ok.text
+
+    put_bad = api_client.put(
+        f"/api/v1/projects/{pid}/documents/{doc_id}/file",
+        files={"file": ("other.txt", b"Completely different paper text.", "text/plain")},
+        headers=headers,
+    )
+    assert put_bad.status_code == 422
 
 

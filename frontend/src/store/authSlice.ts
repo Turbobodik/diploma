@@ -32,8 +32,11 @@ export const restoreSession = createAsyncThunk<UserProfile | null, void, { rejec
     try {
       return await authService.getMe();
     } catch (err) {
-      tokenStorage.clearToken();
-      return rejectWithValue(normalizeAxiosError(err).message);
+      const normalized = normalizeAxiosError(err);
+      if (normalized.status === 401) {
+        tokenStorage.clearToken();
+      }
+      return rejectWithValue(normalized.message);
     }
   },
 );

@@ -4,15 +4,15 @@ Web service for extracting factual claims from scientific papers (PDF/TXT) and v
 
 Diploma project by Bahdan Kanoplich (EHU, Computer Science), supervised by Maksym Lipchanskyi (NTU "KhPI").
 
-## Live deployment
+## Live deployment (Google Cloud Platform)
 
-- Web app: https://factmap-scholar-web.onrender.com
-- API: https://factmap-scholar-api.onrender.com
-- Swagger UI: https://factmap-scholar-api.onrender.com/docs
-- ReDoc: https://factmap-scholar-api.onrender.com/redoc
-- Health check: https://factmap-scholar-api.onrender.com/health
+- Web app: https://factmap-web-1005533418141.europe-west1.run.app
+- API: https://factmap-api-1005533418141.europe-west1.run.app
+- Swagger UI: https://factmap-api-1005533418141.europe-west1.run.app/docs
+- ReDoc: https://factmap-api-1005533418141.europe-west1.run.app/redoc
+- Health check: https://factmap-api-1005533418141.europe-west1.run.app/health
 
-Hosted on Render free tier, so the first request after inactivity may take 30-50 seconds while the container wakes up.
+Deployed on Google Cloud Run (`europe-west1`) + Cloud SQL for PostgreSQL 16 + Secret Manager with live multilingual Transformer models (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` and `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli`). Full Cloud documentation: [docs/cloud/README.md](docs/cloud/README.md).
 
 ## Where each criterion is implemented
 

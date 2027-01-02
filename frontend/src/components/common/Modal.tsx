@@ -7,10 +7,11 @@ export interface ModalProps {
   open: boolean;
   title: string;
   onClose: () => void;
+  size?: 'default' | 'wide';
   children: ReactNode;
 }
 
-export function Modal({ open, title, onClose, children }: ModalProps) {
+export function Modal({ open, title, onClose, size = 'default', children }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const handleKey = (event: KeyboardEvent) => {
@@ -34,7 +35,12 @@ export function Modal({ open, title, onClose, children }: ModalProps) {
         }
       }}
     >
-      <div className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div
+        className={`modal-panel${size === 'wide' ? ' modal-panel-wide' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modal-title"
+      >
         <div className="modal-header">
           <h2 id="modal-title">{title}</h2>
           <Button variant="ghost" iconOnly aria-label="Close dialog" onClick={onClose}>

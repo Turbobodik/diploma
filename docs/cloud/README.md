@@ -9,14 +9,12 @@
 
 ## 1. Публичные ссылки на развёрнутое приложение
 
-> После выполнения `infra/gcp/deploy.sh` подставьте сюда выданные Cloud Run URL (`https://factmap-web-*.run.app` и `https://factmap-api-*.run.app`).
-
-- **Веб-приложение (Frontend SPA):** `<WEB_URL — будет заполнен после deploy.sh>`
-- **REST API (Backend):** `<API_URL — будет заполнен после deploy.sh>`
-- **Swagger UI (OpenAPI 3.1):** `<API_URL>/docs`
-- **ReDoc:** `<API_URL>/redoc`
-- **Health check (активная конфигурация и ML-модель):** `<API_URL>/health`
-- **Prometheus metrics:** `<API_URL>/metrics`
+- **Веб-приложение (Frontend SPA):** https://factmap-web-1005533418141.europe-west1.run.app
+- **REST API (Backend):** https://factmap-api-1005533418141.europe-west1.run.app
+- **Swagger UI (OpenAPI 3.1):** https://factmap-api-1005533418141.europe-west1.run.app/docs
+- **ReDoc:** https://factmap-api-1005533418141.europe-west1.run.app/redoc
+- **Health check (активная конфигурация и ML-модель):** https://factmap-api-1005533418141.europe-west1.run.app/health
+- **Prometheus metrics:** https://factmap-api-1005533418141.europe-west1.run.app/metrics
 
 ---
 
@@ -73,7 +71,7 @@ flowchart LR
 
 | Ресурс | Сервис GCP | Регион | Конфигурация / тариф | Назначение |
 |---|---|---|---|---|
-| `factmap-web` | Cloud Run (Managed) | `europe-west1` | `1 vCPU`, `256 MiB RAM`, `min=0`, `max=2`, порт `8080` — **Always Free Tier** | Раздача production-сборки SPA (React 19 + TypeScript + Vite) через Nginx с SPA fallback и `/healthz` |
+| `factmap-web` | Cloud Run (Managed) | `europe-west1` | `1 vCPU`, `256 MiB RAM`, `min=0`, `max=2`, порт `8080` — **Always Free Tier** | Раздача production-сборки SPA (React 19 + TypeScript + Vite) через Nginx с SPA fallback и `/livez` |
 | `factmap-api` | Cloud Run (Managed) | `europe-west1` | `2 vCPU`, `4 GiB RAM`, `--no-cpu-throttling`, `min=0`, `max=2`, порт `8000` — **Always Free Tier** | FastAPI REST API + реальный мультиязычный ML-пайплайн (`paraphrase-multilingual-MiniLM-L12-v2` + `mDeBERTa-v3-base-mnli-xnli`) |
 | `factmap-pg` | Cloud SQL for PostgreSQL 16 | `europe-west1` | **30-day Free Trial Instance** (\$0, авто-приостановка без списания), БД `factmap`, пользователь `factmap` | Управляемая реляционная БД для пользователей, проектов, документов, фрагментов, векторов, утверждений и рёбер графа |
 | `factmap-database-url`, `factmap-jwt-secret` | Secret Manager | Global (automatic replication) | 2 активные версии из 6 бесплатных — **Always Free Tier** | Хранение строки подключения к Cloud SQL и секрета подписи JWT |
@@ -122,7 +120,7 @@ flowchart LR
 
 ### Шаг 1. Подготовка проекта GCP (2 минуты)
 
-1. Откройте [Google Cloud Console](https://console.cloud.google.com/) и создайте новый проект (например, `factmap-scholar-prod`).
+1. Откройте [Google Cloud Console](https://console.cloud.google.com/) и создайте новый проект (например, `factmap-scholar-pg`).
 2. Привяжите Billing Account (Free Trial \$300 / Free Tier). Рекомендуется сразу создать Budget Alert на \$1 в разделе **Billing → Budgets & alerts**.
 
 ### Шаг 2. Создание управляемой БД Cloud SQL (30-day Free Trial, \$0)
@@ -148,47 +146,47 @@ cd diploma
 Запустите скрипт развёртывания (по умолчанию собирает образ с **реальными мультиязычными ML-моделями** `paraphrase-multilingual-MiniLM-L12-v2` + `mDeBERTa-v3-base-mnli-xnli`, работает на русском и английском):
 
 ```bash
-PROJECT_ID="factmap-scholar-prod" REGION="europe-west1" bash infra/gcp/deploy.sh
+PROJECT_ID="factmap-scholar-pg" REGION="europe-west1" bash infra/gcp/deploy.sh
 ```
 
-> **Быстрый smoke-деплой (опционально, ~2 мин):** если нужно сначала проверить инфраструктуру без сборки PyTorch/весов, запустите `PROJECT_ID="factmap-scholar-prod" ML_MODE=stub bash infra/gcp/deploy.sh`, а затем переключитесь на реальные модели повторным запуском без `ML_MODE=stub` — URL сервисов останутся прежними.
+> **Быстрый smoke-деплой (опционально, ~2 мин):** если нужно сначала проверить инфраструктуру без сборки PyTorch/весов, запустите `PROJECT_ID="factmap-scholar-pg" ML_MODE=stub bash infra/gcp/deploy.sh`, а затем переключитесь на реальные модели повторным запуском без `ML_MODE=stub` — URL сервисов останутся прежними.
 
 Что автоматически выполняет [`infra/gcp/deploy.sh`](../../infra/gcp/deploy.sh):
 1. Включает необходимые GCP API (`run`, `sqladmin`, `secretmanager`, `artifactregistry`, `cloudbuild`, `iam`).
 2. Проверяет, что `factmap-pg` запущен и не имеет открытых внешних Authorized Networks; создаёт БД `factmap`.
-3. Создаёт сервисный аккаунт `factmap-api-sa` с ролями `roles/cloudsql.client` и `roles/secretmanager.secretAccessor`.
+3. Создаёт сервисный аккаунт `factmap-api-sa` с ролями `roles/cloudsql.client` и `roles/secretmanager.secretAccessor` (а также минимальные роли сборки для Cloud Build worker SA).
 4. Генерирует пароль пользователя `factmap` и ключ JWT, сохраняет `factmap-database-url` и `factmap-jwt-secret` в **Secret Manager**.
 5. Создаёт Docker-репозиторий `factmap-scholar` в **Artifact Registry** и применяет Cleanup Policy (`keep latest 2`).
 6. Собирает бэкенд-образ в **Cloud Build** (с предзагрузкой весов HuggingFace в `/app/.cache/huggingface`) и деплоит `factmap-api` в **Cloud Run** (`2 vCPU / 4 GiB RAM`, `--no-cpu-throttling`, `min=0`, `max=2`, Cloud SQL Auth Proxy, Secret Manager). При первом старте [`backend/app/db.py`](../../backend/app/db.py) автоматически применяет DDL [`backend/ddl/001_init.sql`](../../backend/ddl/001_init.sql).
 7. Собирает фронтенд-образ (`NGINX_CONF=nginx.cloudrun.conf`, `VITE_API_BASE_URL=<API_URL>`) и деплоит `factmap-web` в **Cloud Run** (`1 vCPU / 256 MiB RAM`, порт `8080`).
-8. Ограничивает `CORS_ORIGINS` на `factmap-api` строго адресом `factmap-web` и проверяет `/health` и `/healthz`.
+8. Ограничивает `CORS_ORIGINS` на `factmap-api` адресами `factmap-web` и выполняет live health checks.
 
 ### Шаг 4. Проверка развёрнутого окружения
 
 ```bash
 # 1. Проверка API и активной ML-конфигурации
-curl -fsS "<API_URL>/health"
+curl -fsS "https://factmap-api-1005533418141.europe-west1.run.app/health"
 
-# 2. Проверка фронтенда
-curl -fsS "<WEB_URL>/healthz"
+# 2. Проверка фронтенда (ожидается HTTP 200)
+curl -fsS -I "https://factmap-web-1005533418141.europe-west1.run.app/"
 
 # 3. Проверка отсутствия открытых внешних IP на Cloud SQL (вывод должен быть пустым)
 gcloud sql instances describe factmap-pg \
-  --project="factmap-scholar-prod" \
+  --project="factmap-scholar-pg" \
   --format="value(settings.ipConfiguration.authorizedNetworks)"
 
 # 4. Проверка секретов в Secret Manager
-gcloud secrets list --project="factmap-scholar-prod"
+gcloud secrets list --project="factmap-scholar-pg"
 ```
 
-Затем откройте `<WEB_URL>` в браузере → нажмите **Демо-проект (КиберЛенинка)** или зарегистрируйтесь и загрузите свои PDF/TXT статьи → убедитесь, что граф доказательств (`entailment` / `contradiction`) строится реальной мультиязычной NLI-моделью.
+Затем откройте https://factmap-web-1005533418141.europe-west1.run.app в браузере → нажмите **Демо-проект (КиберЛенинка)** или зарегистрируйтесь и загрузите свои PDF/TXT статьи → убедитесь, что граф доказательств (`entailment` / `contradiction`) строится реальной мультиязычной NLI-моделью.
 
 ### Шаг 5. Настройка автоматического CD из GitHub Actions (опционально)
 
 Workflow [`.github/workflows/deploy-gcp.yml`](../../.github/workflows/deploy-gcp.yml) автоматически пересобирает и выкатывает обновления в Cloud Run при пуше в `main` (или вручную через **Actions → Run workflow**):
 
 1. В GitHub → **Settings → Secrets and variables → Actions → Variables** задайте:
-   - `GCP_PROJECT_ID` = `factmap-scholar-prod`
+   - `GCP_PROJECT_ID` = `factmap-scholar-pg`
    - `GCP_REGION` = `europe-west1`
    - `GCP_SQL_INSTANCE` = `factmap-pg`
    - `GCP_ML_MODE` = `transformers`
@@ -212,7 +210,7 @@ Workflow [`.github/workflows/deploy-gcp.yml`](../../.github/workflows/deploy-gcp
 Запустите в Cloud Shell скрипт полной очистки [`infra/gcp/teardown.sh`](../../infra/gcp/teardown.sh):
 
 ```bash
-PROJECT_ID="factmap-scholar-prod" REGION="europe-west1" bash infra/gcp/teardown.sh
+PROJECT_ID="factmap-scholar-pg" REGION="europe-west1" bash infra/gcp/teardown.sh
 ```
 
 Скрипт удалит оба сервиса Cloud Run, инстанс Cloud SQL, секреты Secret Manager, репозиторий Artifact Registry и сервисный аккаунт `factmap-api-sa`.
@@ -220,10 +218,10 @@ PROJECT_ID="factmap-scholar-prod" REGION="europe-west1" bash infra/gcp/teardown.
 После этого убедитесь, что платных ресурсов не осталось:
 
 ```bash
-gcloud run services list --project="factmap-scholar-prod"
-gcloud sql instances list --project="factmap-scholar-prod"
-gcloud artifacts repositories list --project="factmap-scholar-prod"
-gcloud secrets list --project="factmap-scholar-prod"
+gcloud run services list --project="factmap-scholar-pg"
+gcloud sql instances list --project="factmap-scholar-pg"
+gcloud artifacts repositories list --project="factmap-scholar-pg"
+gcloud secrets list --project="factmap-scholar-pg"
 ```
 
-Либо удалите проект целиком (`gcloud projects delete factmap-scholar-prod`) для 100% гарантии нулевых списаний.
+Либо удалите проект целиком (`gcloud projects delete factmap-scholar-pg`) для 100% гарантии нулевых списаний.

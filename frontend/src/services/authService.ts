@@ -19,7 +19,9 @@ export const authService = {
   },
 
   async guestDemo(): Promise<GuestDemoResponse> {
-    const { data } = await httpClient.post<GuestDemoResponse>('/api/v1/auth/guest');
+    const { data } = await httpClient.post<GuestDemoResponse>('/api/v1/auth/guest', undefined, {
+      timeout: 120_000,
+    });
     return data;
   },
 

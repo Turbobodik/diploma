@@ -45,6 +45,11 @@ export default function App() {
           }),
         );
       },
+      onRequestSuccess: (url) => {
+        if (url.startsWith('/api/')) {
+          dispatch(setGlobalError(null));
+        }
+      },
     });
     void dispatch(restoreSession());
   }, [dispatch]);

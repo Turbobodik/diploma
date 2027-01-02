@@ -94,7 +94,7 @@ const initialFilters: WorkspaceFilters = {
   search: '',
   includeNeutral: false,
   crossDocumentOnly: false,
-  sortField: 'confidence',
+  sortField: 'evidence_count',
   sortDirection: 'desc',
 };
 
@@ -640,10 +640,16 @@ const selectWorkspaceSlice = (state: { workspace: WorkspaceState }) => state.wor
 
 export const selectSortedClaims = createSelector([selectWorkspaceSlice], ({ claims, filters }) => {
   const copy = [...claims];
+  const verifiedCount = (claim: ClaimItem) =>
+    claim.evidence.filter((edge) => edge.effective_label !== 'neutral').length;
+
   copy.sort((a, b) => {
     let comparison: number;
     if (filters.sortField === 'evidence_count') {
-      comparison = a.evidence.length - b.evidence.length;
+      comparison = verifiedCount(a) - verifiedCount(b);
+      if (comparison === 0) {
+        comparison = a.confidence - b.confidence;
+      }
     } else if (filters.sortField === 'source_name') {
       comparison = a.source_name.localeCompare(b.source_name);
     } else {

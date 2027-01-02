@@ -124,6 +124,65 @@ class DocumentService:
             has_after=win_end < total,
         )
 
+    def get_document_file(
+        self,
+        user_id: str,
+        project_id: str,
+        document_id: str,
+    ) -> tuple[str, str, bytes]:
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        doc = self._docs.get_in_project(project_id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found")
+
+        payload = doc.raw_content
+        if payload is None:
+            target = settings.storage_dir / doc.object_key
+            if target.is_file():
+                payload = target.read_bytes()
+        if payload is None:
+            raise NotFoundError(
+                "Original file binary is unavailable for this older upload. Re-attach the PDF below to view it without re-running analysis."
+            )
+        return doc.original_name, doc.media_type, payload
+
+    def attach_document_file(
+        self,
+        user_id: str,
+        project_id: str,
+        document_id: str,
+        *,
+        filename: str,
+        media_type: str,
+        payload: bytes,
+    ) -> DocumentOut:
+        resolved_media_type = _resolve_media_type(filename, media_type)
+        if not payload or len(payload) > settings.max_upload_bytes:
+            raise PayloadTooLargeError()
+        if self._projects.get_owned(project_id, user_id) is None:
+            raise NotFoundError("Project not found")
+        doc = self._docs.get_in_project(project_id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found")
+
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest != doc.sha256:
+            raise UnprocessableError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Selected file does not match the original '{doc.original_name}' (different file contents).",
+            )
+        if resolved_media_type != doc.media_type:
+            raise UnsupportedMediaError()
+
+        doc.raw_content = payload
+        target = settings.storage_dir / doc.object_key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        self._db.commit()
+        self._db.refresh(doc)
+        return _to_doc_out(doc)
+
     def upload_document(
         self,
         user_id: str,
@@ -140,7 +199,16 @@ class DocumentService:
             raise NotFoundError("Project not found")
 
         digest = hashlib.sha256(payload).hexdigest()
-        if self._docs.exists_sha256(project_id, digest):
+        existing = self._docs.get_by_sha256(project_id, digest)
+        if existing is not None:
+            if existing.raw_content is None:
+                existing.raw_content = payload
+                target = settings.storage_dir / existing.object_key
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(payload)
+                self._db.commit()
+                self._db.refresh(existing)
+                return _to_doc_out(existing)
             raise ConflictError(ErrorCode.DUPLICATE_FILE, "This file is already in the project")
 
         doc_id = str(uuid4())
@@ -165,6 +233,7 @@ class DocumentService:
             size_bytes=len(payload),
             sha256=digest,
             object_key=object_key,
+            raw_content=payload,
             status=DocumentStatus.PROCESSING.value,
         )
         self._docs.create(doc)
@@ -176,13 +245,13 @@ class DocumentService:
         try:
             extracted = extract_document_text(target, resolved_media_type)
         except Exception as exc:
-            msg = str(exc)[:500]
+            msg = str(exc).replace("\x00", "")[:500] or "Document text extraction failed"
             doc.status = DocumentStatus.FAILED.value
             doc.error_message = msg
             job.status = JobStatus.FAILED.value
             job.progress_pct = 100
             job.error_message = msg
-            job.finished_at = datetime.now(UTC)
+            job.finished_at = max(datetime.now(UTC), now)
             self._db.commit()
             raise UnprocessableError(ErrorCode.EXTRACT_FAILED, msg) from exc
 
@@ -193,7 +262,7 @@ class DocumentService:
             job.status = JobStatus.FAILED.value
             job.progress_pct = 100
             job.error_message = msg
-            job.finished_at = datetime.now(UTC)
+            job.finished_at = max(datetime.now(UTC), now)
             self._db.commit()
             raise UnprocessableError(ErrorCode.EXTRACT_FAILED, msg)
 
@@ -202,7 +271,7 @@ class DocumentService:
         doc.page_count = extracted.page_count
         job.status = JobStatus.SUCCEEDED.value
         job.progress_pct = 100
-        job.finished_at = datetime.now(UTC)
+        job.finished_at = max(datetime.now(UTC), now)
         self._db.commit()
         self._db.refresh(doc)
         project_cache.invalidate_prefix(f"project:{project_id}:")

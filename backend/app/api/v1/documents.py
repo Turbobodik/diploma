@@ -1,6 +1,7 @@
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import enforce_rate_limit, get_current_user_id
@@ -66,6 +67,66 @@ def get_document_context(
     )
 
 
+@router.get(
+    "/{document_id}/file",
+    summary="Stream the original uploaded PDF or TXT file inline for the browser viewer",
+    responses={
+        200: {"content": {"application/pdf": {}, "text/plain": {}}, "description": "Original file stream"},
+        401: {"model": ErrorOut, "description": "Unauthorized"},
+        404: {"model": ErrorOut, "description": "Project, document, or stored binary not found"},
+    },
+)
+def get_document_file(
+    project_id: UUID,
+    document_id: UUID,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+) -> Response:
+    filename, media_type, payload = DocumentService(db).get_document_file(
+        user_id, str(project_id), str(document_id)
+    )
+    ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in ('"', "\\") else "_" for ch in filename) or "document"
+    encoded_utf8 = quote(filename, safe="")
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_utf8}',
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+@router.put(
+    "/{document_id}/file",
+    response_model=DocumentOut,
+    summary="Re-attach original PDF/TXT binary to an existing document without re-running analysis",
+    responses={
+        401: {"model": ErrorOut, "description": "Unauthorized"},
+        404: {"model": ErrorOut, "description": "Project or document not found"},
+        413: {"model": ErrorOut, "description": "File empty or exceeds 20 MB"},
+        415: {"model": ErrorOut, "description": "Unsupported MIME type"},
+        422: {"model": ErrorOut, "description": "File content does not match the original document"},
+    },
+)
+def attach_document_file(
+    project_id: UUID,
+    document_id: UUID,
+    file: UploadFile = File(..., description="Original PDF or TXT file matching the existing document"),
+    user_id: str = Depends(enforce_rate_limit),
+    db: Session = Depends(get_db),
+) -> DocumentOut:
+    payload = file.file.read()
+    return DocumentService(db).attach_document_file(
+        user_id,
+        str(project_id),
+        str(document_id),
+        filename=file.filename or "upload",
+        media_type=file.content_type or "",
+        payload=payload,
+    )
+
+
 @router.delete(
     "/{document_id}",
     response_model=DeleteOut,
@@ -99,13 +160,13 @@ def delete_document(
         429: {"model": ErrorOut, "description": "Rate limit exceeded (60 req/min)"},
     },
 )
-async def upload_document(
+def upload_document(
     project_id: UUID,
     file: UploadFile = File(..., description="PDF or TXT file (max 20 MB)"),
     user_id: str = Depends(enforce_rate_limit),
     db: Session = Depends(get_db),
 ) -> DocumentOut:
-    payload = await file.read()
+    payload = file.file.read()
     return DocumentService(db).upload_document(
         user_id,
         str(project_id),
@@ -127,13 +188,13 @@ async def upload_document(
         429: {"model": ErrorOut, "description": "Rate limit exceeded (60 req/min)"},
     },
 )
-async def upload_documents_batch(
+def upload_documents_batch(
     project_id: UUID,
     files: list[UploadFile] = File(..., description="One or more PDF or TXT files (max 20 MB each)"),
     user_id: str = Depends(enforce_rate_limit),
     db: Session = Depends(get_db),
 ) -> DocumentBatchOut:
-    items = [(f.filename or "upload", f.content_type or "", await f.read()) for f in files]
+    items = [(f.filename or "upload", f.content_type or "", f.file.read()) for f in files]
     return DocumentService(db).upload_documents_batch(
         user_id,
         str(project_id),

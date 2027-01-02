@@ -31,10 +31,23 @@ SA_NAME="${SA_NAME:-factmap-api-sa}"
 
 # ML configuration: "transformers" (real multilingual models) or "stub" (fast lightweight test)
 ML_MODE="${ML_MODE:-transformers}"
-EMBEDDING_MODEL="${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}"
+LOCAL_LLM_ENABLED="${LOCAL_LLM_ENABLED:-true}"
+EMBEDDING_MODEL="${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}"
 NLI_MODEL="${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}"
-NLI_CLASS_WEIGHTS="${NLI_CLASS_WEIGHTS:-1.5,1.2,1.0}"
-MIN_RETRIEVAL_SCORE="${MIN_RETRIEVAL_SCORE:-0.25}"
+LOCAL_LLM_FILENAME="${LOCAL_LLM_FILENAME:-qwen2.5-3b-instruct-q4_k_m.gguf}"
+LOCAL_LLM_URL="${LOCAL_LLM_URL:-https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/${LOCAL_LLM_FILENAME}}"
+NLI_CLASS_WEIGHTS="${NLI_CLASS_WEIGHTS:-1.0,0.85,1.2}"
+NLI_MIN_CONFIDENCE="${NLI_MIN_CONFIDENCE:-0.70}"
+MIN_RETRIEVAL_SCORE="${MIN_RETRIEVAL_SCORE:-0.78}"
+MAX_CLAIMS_PER_DOC="${MAX_CLAIMS_PER_DOC:-6}"
+PASSAGE_TARGET_CHARS="${PASSAGE_TARGET_CHARS:-420}"
+TOP_K="${TOP_K:-2}"
+ML_BATCH_SIZE="${ML_BATCH_SIZE:-3}"
+# Optional external LLM override: Groq Free Tier or Gemini (overrides bundled local LLM when set)
+GROQ_API_KEY="${GROQ_API_KEY:-}"
+GROQ_MODEL="${GROQ_MODEL:-llama-3.3-70b-versatile}"
+GEMINI_API_KEY="${GEMINI_API_KEY:-}"
+GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
 
 if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
   echo "ERROR: PROJECT_ID is not set. Run:" >&2
@@ -170,6 +183,37 @@ else
   echo "    Secret 'factmap-database-url' already exists (preserving existing version)."
 fi
 
+API_SECRETS="DATABASE_URL=factmap-database-url:latest,JWT_SECRET=factmap-jwt-secret:latest"
+if [[ -n "${GROQ_API_KEY}" ]]; then
+  if ! gcloud secrets describe factmap-groq-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud secrets create factmap-groq-api-key \
+      --replication-policy="automatic" \
+      --project="${PROJECT_ID}"
+  fi
+  printf '%s' "${GROQ_API_KEY}" | \
+    gcloud secrets versions add factmap-groq-api-key --data-file=- --project="${PROJECT_ID}" >/dev/null
+  API_SECRETS="${API_SECRETS},GROQ_API_KEY=factmap-groq-api-key:latest"
+  echo "    Stored secret: factmap-groq-api-key (Groq Free Tier)"
+elif gcloud secrets describe factmap-groq-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  API_SECRETS="${API_SECRETS},GROQ_API_KEY=factmap-groq-api-key:latest"
+  echo "    Secret 'factmap-groq-api-key' already exists (attaching to Cloud Run)."
+fi
+
+if [[ -n "${GEMINI_API_KEY}" ]]; then
+  if ! gcloud secrets describe factmap-gemini-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud secrets create factmap-gemini-api-key \
+      --replication-policy="automatic" \
+      --project="${PROJECT_ID}"
+  fi
+  printf '%s' "${GEMINI_API_KEY}" | \
+    gcloud secrets versions add factmap-gemini-api-key --data-file=- --project="${PROJECT_ID}" >/dev/null
+  API_SECRETS="${API_SECRETS},GEMINI_API_KEY=factmap-gemini-api-key:latest"
+  echo "    Stored secret: factmap-gemini-api-key (Google AI Studio)"
+elif gcloud secrets describe factmap-gemini-api-key --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  API_SECRETS="${API_SECRETS},GEMINI_API_KEY=factmap-gemini-api-key:latest"
+  echo "    Secret 'factmap-gemini-api-key' already exists (attaching to Cloud Run)."
+fi
+
 echo "==> Step 5/8: Ensuring Artifact Registry repo '${AR_REPO}' + keep-latest-2 cleanup policy"
 if ! gcloud artifacts repositories describe "${AR_REPO}" \
   --location="${REGION}" \
@@ -196,29 +240,54 @@ echo "==> Step 6/8: Building & deploying Backend API (${API_IMAGE})"
 if [[ "${ML_MODE}" == "transformers" ]]; then
   INSTALL_ML="true"
   PRELOAD_ML_MODELS="true"
-  API_CPU="2"
-  API_MEMORY="4Gi"
-  API_TIMEOUT="300"
+  if [[ "${LOCAL_LLM_ENABLED}" == "true" ]]; then
+    INSTALL_LOCAL_LLM="true"
+    API_CPU="4"
+    API_MEMORY="6Gi"
+    API_TIMEOUT="600"
+    LOCAL_LLM_VARS="@LOCAL_LLM_MODEL_PATH=/app/.cache/gguf/${LOCAL_LLM_FILENAME}@LOCAL_LLM_N_CTX=1024@LOCAL_LLM_THREADS=${API_CPU}"
+  else
+    INSTALL_LOCAL_LLM="false"
+    API_CPU="2"
+    API_MEMORY="4Gi"
+    API_TIMEOUT="300"
+    LOCAL_LLM_VARS=""
+  fi
   CPU_THROTTLE_FLAG="--no-cpu-throttling"
 else
   INSTALL_ML="false"
   PRELOAD_ML_MODELS="false"
+  INSTALL_LOCAL_LLM="false"
   API_CPU="1"
   API_MEMORY="512Mi"
   API_TIMEOUT="120"
+  LOCAL_LLM_VARS=""
   CPU_THROTTLE_FLAG="--cpu-throttling"
 fi
 
 gcloud builds submit "${REPO_ROOT}/backend" \
   --project="${PROJECT_ID}" \
   --config="${REPO_ROOT}/infra/gcp/cloudbuild.backend.yaml" \
-  --substitutions="_IMAGE=${API_IMAGE},_INSTALL_ML=${INSTALL_ML},_PRELOAD_ML_MODELS=${PRELOAD_ML_MODELS},_EMBEDDING_MODEL=${EMBEDDING_MODEL},_NLI_MODEL=${NLI_MODEL}"
+  --substitutions="_IMAGE=${API_IMAGE},_INSTALL_ML=${INSTALL_ML},_PRELOAD_ML_MODELS=${PRELOAD_ML_MODELS},_INSTALL_LOCAL_LLM=${INSTALL_LOCAL_LLM},_EMBEDDING_MODEL=${EMBEDDING_MODEL},_NLI_MODEL=${NLI_MODEL},_LOCAL_LLM_URL=${LOCAL_LLM_URL},_LOCAL_LLM_FILENAME=${LOCAL_LLM_FILENAME}"
+
+WEB_URL_REGIONAL="https://${WEB_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
+API_URL_REGIONAL="https://${API_SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
 
 EXISTING_WEB_URL="$(gcloud run services describe "${WEB_SERVICE}" \
   --region="${REGION}" \
   --project="${PROJECT_ID}" \
   --format='value(status.url)' 2>/dev/null || true)"
-INITIAL_CORS="${EXISTING_WEB_URL:-http://localhost:5173}"
+if [[ -n "${EXISTING_WEB_URL}" && "${EXISTING_WEB_URL}" != "${WEB_URL_REGIONAL}" ]]; then
+  INITIAL_CORS="${WEB_URL_REGIONAL},${EXISTING_WEB_URL}"
+else
+  INITIAL_CORS="${WEB_URL_REGIONAL}"
+fi
+
+if [[ "${PRELOAD_ML_MODELS}" == "true" ]]; then
+  HF_OFFLINE_VARS="@HF_HUB_OFFLINE=1@TRANSFORMERS_OFFLINE=1"
+else
+  HF_OFFLINE_VARS=""
+fi
 
 gcloud run deploy "${API_SERVICE}" \
   --project="${PROJECT_ID}" \
@@ -227,28 +296,24 @@ gcloud run deploy "${API_SERVICE}" \
   --platform="managed" \
   --service-account="${SA_EMAIL}" \
   --add-cloudsql-instances="${SQL_CONN_NAME}" \
-  --set-secrets="DATABASE_URL=factmap-database-url:latest,JWT_SECRET=factmap-jwt-secret:latest" \
-  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
+  --set-secrets="${API_SECRETS}" \
+  --set-env-vars="^@^ML_BACKEND=${ML_MODE}@EMBEDDING_MODEL=${EMBEDDING_MODEL}@NLI_MODEL=${NLI_MODEL}@NLI_CLASS_WEIGHTS=${NLI_CLASS_WEIGHTS}@NLI_MIN_CONFIDENCE=${NLI_MIN_CONFIDENCE}@MIN_RETRIEVAL_SCORE=${MIN_RETRIEVAL_SCORE}@MAX_CLAIMS_PER_DOC=${MAX_CLAIMS_PER_DOC}@PASSAGE_TARGET_CHARS=${PASSAGE_TARGET_CHARS}@TOP_K=${TOP_K}@GROQ_MODEL=${GROQ_MODEL}@GEMINI_MODEL=${GEMINI_MODEL}@ML_BATCH_SIZE=${ML_BATCH_SIZE}@OMP_NUM_THREADS=${API_CPU}@MKL_NUM_THREADS=${API_CPU}@OPENBLAS_NUM_THREADS=${API_CPU}@TOKENIZERS_PARALLELISM=false@ML_PREWARM=true${HF_OFFLINE_VARS}${LOCAL_LLM_VARS}@CORS_ORIGINS=${INITIAL_CORS}@LOG_LEVEL=INFO" \
   --port="8000" \
   --cpu="${API_CPU}" \
   --memory="${API_MEMORY}" \
   --timeout="${API_TIMEOUT}" \
+  --concurrency="20" \
   ${CPU_THROTTLE_FLAG} \
   --min-instances="0" \
   --max-instances="2" \
   --ingress="all" \
   --allow-unauthenticated
 
-API_URL="$(gcloud run services describe "${API_SERVICE}" \
-  --region="${REGION}" \
-  --project="${PROJECT_ID}" \
-  --format='value(status.url)')"
-
 echo "==> Step 7/8: Building & deploying Frontend SPA (${WEB_IMAGE})"
 gcloud builds submit "${REPO_ROOT}/frontend" \
   --project="${PROJECT_ID}" \
   --config="${REPO_ROOT}/infra/gcp/cloudbuild.frontend.yaml" \
-  --substitutions="_IMAGE=${WEB_IMAGE},_VITE_API_BASE_URL=${API_URL},_NGINX_CONF=nginx.cloudrun.conf"
+  --substitutions="_IMAGE=${WEB_IMAGE},_VITE_API_BASE_URL=${API_URL_REGIONAL},_NGINX_CONF=nginx.cloudrun.conf"
 
 gcloud run deploy "${WEB_SERVICE}" \
   --project="${PROJECT_ID}" \
@@ -263,37 +328,43 @@ gcloud run deploy "${WEB_SERVICE}" \
   --ingress="all" \
   --allow-unauthenticated
 
-WEB_URL="$(gcloud run services describe "${WEB_SERVICE}" \
+WEB_URL_LEGACY="$(gcloud run services describe "${WEB_SERVICE}" \
   --region="${REGION}" \
   --project="${PROJECT_ID}" \
   --format='value(status.url)')"
+if [[ -n "${WEB_URL_LEGACY}" && "${WEB_URL_LEGACY}" != "${WEB_URL_REGIONAL}" ]]; then
+  CORS_ORIGINS_VALUE="${WEB_URL_REGIONAL},${WEB_URL_LEGACY}"
+else
+  CORS_ORIGINS_VALUE="${WEB_URL_REGIONAL}"
+fi
 
-if [[ "${INITIAL_CORS}" != "${WEB_URL}" ]]; then
-  echo "==> Step 8/8: Tightening API CORS_ORIGINS to '${WEB_URL}'"
+if [[ "${CORS_ORIGINS_VALUE}" != "${INITIAL_CORS}" ]]; then
+  echo "==> Step 8/8: Tightening API CORS_ORIGINS to Cloud Run web origins"
   gcloud run services update "${API_SERVICE}" \
     --project="${PROJECT_ID}" \
     --region="${REGION}" \
-    --update-env-vars="^@^CORS_ORIGINS=${WEB_URL}" >/dev/null
+    --update-env-vars="^@^CORS_ORIGINS=${CORS_ORIGINS_VALUE}" >/dev/null
 else
-  echo "==> Step 8/8: API CORS_ORIGINS already matches '${WEB_URL}'"
+  echo "==> Step 8/8: API CORS_ORIGINS already matches Cloud Run web origins"
 fi
 
 echo ""
 echo "==> Running live health checks"
-curl -fsS "${API_URL}/health"
+curl -fsS "${API_URL_REGIONAL}/health"
 echo ""
-curl -fsS "${WEB_URL}/healthz"
+WEB_HTTP_CODE="$(curl -fsS -o /dev/null -w '%{http_code}' "${WEB_URL_REGIONAL}/")"
+echo "Frontend HTTP ${WEB_HTTP_CODE} (${WEB_URL_REGIONAL}/)"
 
 cat <<EOF
 
 ====================================================================
 FactMap Scholar is LIVE on Google Cloud Platform!
-  Web app (Frontend):  ${WEB_URL}
-  API (Backend):       ${API_URL}
-  Swagger UI:          ${API_URL}/docs
-  ReDoc:               ${API_URL}/redoc
-  Health check:        ${API_URL}/health
-  Prometheus metrics:  ${API_URL}/metrics
+  Web app (Frontend):  ${WEB_URL_REGIONAL}
+  API (Backend):       ${API_URL_REGIONAL}
+  Swagger UI:          ${API_URL_REGIONAL}/docs
+  ReDoc:               ${API_URL_REGIONAL}/redoc
+  Health check:        ${API_URL_REGIONAL}/health
+  Prometheus metrics:  ${API_URL_REGIONAL}/metrics
   Cloud SQL instance:  ${SQL_CONN_NAME} (private Unix socket only)
   ML mode:             ${ML_MODE}
 ====================================================================
